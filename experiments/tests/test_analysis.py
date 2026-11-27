@@ -19,6 +19,7 @@ import json
 import tempfile
 from pathlib import Path
 
+from agentevals_baseline import AgentEvalsTrajectoryAccuracy
 from analysis import attribution, plans
 from analysis.known_order import order_rows
 from analysis.power import RESAMPLES, SEED, bootstrap_p_value, holm, power_rows
@@ -26,9 +27,16 @@ from analysis.rankings import ranking_rows
 from analysis.relevance import Decision, decisions, summary
 from analysis.retest import retest_rows
 from analysis.runs import judge_runs, latest_attempts, reportable_runs, rounded
-from analysis.scores import question_scores
+from analysis.scores import LABELS, question_scores
 from analysis.scores import summary as score_summary
 from config import Configuration
+from openevals_baseline import (
+  OpenEvalsCorrectness,
+  OpenEvalsGoldClaimsGroundedness,
+  OpenEvalsOrbitalsClaimsGroundedness,
+  OpenEvalsPlanAdherence,
+  OpenEvalsRetrievalRelevance,
+)
 
 CONFIGURATIONS = [
   Configuration(id='erb/react/gpt', benchmark='erb', agent='react', model='gpt'),
@@ -288,6 +296,22 @@ class QuestionScoresTest(unittest.TestCase):
     self.assertEqual(found['CR'], {'no_search': 0.0})
     self.assertEqual(found['AC'], {'no_answer': 0.0})
     self.assertNotIn('PC', found)
+
+  def test_baseline_metrics_score_as_the_metric_they_are_compared_with(self) -> None:
+    baselines = (
+      OpenEvalsRetrievalRelevance,
+      OpenEvalsGoldClaimsGroundedness,
+      OpenEvalsOrbitalsClaimsGroundedness,
+      OpenEvalsCorrectness,
+      OpenEvalsPlanAdherence,
+      AgentEvalsTrajectoryAccuracy,
+    )
+
+    self.assertEqual([LABELS[metric.metric_name] for metric in baselines], ['CP', 'CR', 'CR', 'AC', 'PC', 'PC'])
+    self.assertIn(OpenEvalsGoldClaimsGroundedness.metric_name, attribution.CR_METRICS)
+    self.assertLessEqual(
+      {OpenEvalsPlanAdherence.metric_name, AgentEvalsTrajectoryAccuracy.metric_name}, plans.PC_METRICS
+    )
 
   def test_set_recall_on_cr_keeps_only_the_questions_cr_scores(self) -> None:
     scored, other = uuid4(), uuid4()

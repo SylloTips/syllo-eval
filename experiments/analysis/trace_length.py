@@ -13,7 +13,7 @@ from analysis.retest import agreement
 from analysis.runs import JudgeRun, finished_runs, judge_runs, load_attempts, rounded
 from config import Configuration
 
-ARMS = ('main', 'wt')
+ARMS = ('main', 'wt', 'deepeval', 'agentevals', 'openevals')
 PARTS = ('short', 'medium', 'long')
 
 
@@ -98,7 +98,7 @@ async def _plan_rows(
   rewards_dir: Path,
   lengths: Mapping[str, int | None],
 ) -> list[dict[str, Any]]:
-  found, eligible = await plans.trajectories(db_manager, configurations, arms, rewards_dir, plans.ARMS)
+  found, eligible = await plans.trajectories(db_manager, configurations, arms, rewards_dir, ('main', 'wt'))
   if missing := sorted(eligible - lengths.keys()):
     raise ValueError(f'{len(missing)} τ²-bench trajectories have no whole-trace length, such as {missing[0]}')
   cohort = {trace: lengths[trace] for trace in eligible}
@@ -106,7 +106,8 @@ async def _plan_rows(
   groups: defaultdict[tuple[str, str, int], list[plans.Trajectory]] = defaultdict(list)
   for run, scored in found:
     for trace, trajectory in scored:
-      groups[(parts[trace], run.arm, run.repetition)].append(trajectory)
+      if trace in parts:
+        groups[(parts[trace], run.arm, run.repetition)].append(trajectory)
   selected = sorted({(run.arm, run.repetition) for run, _ in found}, key=lambda key: (ARMS.index(key[0]), key[1]))
   rows = []
   for part in PARTS:

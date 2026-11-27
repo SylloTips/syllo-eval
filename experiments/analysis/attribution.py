@@ -13,11 +13,17 @@ from analysis.runs import JudgeRun, finished_runs, gold_documents, judge_runs, l
 from benchmarks.erb import CLAIMS_KEY
 from config import Configuration
 from deepeval_baseline import DeepEvalGoldClaimsContextualRecall
+from openevals_baseline import OpenEvalsGoldClaimsGroundedness
 
-ARMS = ('main', 'sc', 'deepeval')
+ARMS = ('main', 'sc', 'deepeval', 'openevals')
 CR_METRICS = frozenset(
   metric.metric_name
-  for metric in (GoldClaimsContextualRecall, GoldClaimsContextualRecallSC, DeepEvalGoldClaimsContextualRecall)
+  for metric in (
+    GoldClaimsContextualRecall,
+    GoldClaimsContextualRecallSC,
+    DeepEvalGoldClaimsContextualRecall,
+    OpenEvalsGoldClaimsGroundedness,
+  )
 )
 
 

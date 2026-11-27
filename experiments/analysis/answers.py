@@ -18,7 +18,7 @@ from analysis.runs import finished_runs, judge_runs, load_attempts, rounded
 from analysis.scores import LABELS, question_scores
 from config import Configuration
 
-ARMS = ('main', 'wt', 'deepeval')
+ARMS = ('main', 'wt', 'deepeval', 'openevals')
 ANNOTATORS = ('A', 'B', 'C', 'D')
 AC = {metric: label for metric, label in LABELS.items() if label == 'AC'}
 Key = dict[str, tuple[str, str, str, str]]

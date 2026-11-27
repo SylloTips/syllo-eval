@@ -25,11 +25,17 @@ from analysis.runs import (
 )
 from config import Configuration
 from deepeval_baseline import DeepEvalContextualPrecision
+from openevals_baseline import OpenEvalsRetrievalRelevance
 
-ARMS = ('main', 'sc', 'deepeval')
+ARMS = ('main', 'sc', 'deepeval', 'openevals')
 CP_METRICS = frozenset(
   metric.metric_name
-  for metric in (ContextualPrecisionDocumentJudgeMetric, ContextualPrecisionSC, DeepEvalContextualPrecision)
+  for metric in (
+    ContextualPrecisionDocumentJudgeMetric,
+    ContextualPrecisionSC,
+    DeepEvalContextualPrecision,
+    OpenEvalsRetrievalRelevance,
+  )
 )
 
 

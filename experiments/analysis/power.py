@@ -11,7 +11,7 @@ from analysis.rankings import METRICS, configuration_scores
 from analysis.runs import rounded
 from config import Configuration
 
-ARMS = ('main', 'sc', 'deepeval')
+ARMS = ('main', 'sc', 'deepeval', 'openevals')
 RESAMPLES = 10_000
 ALPHA = 0.05
 SEED = 0
