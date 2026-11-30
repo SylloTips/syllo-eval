@@ -9,6 +9,7 @@ import signal
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -59,6 +60,7 @@ from config import (
   Configuration,
   EmbeddingConfig,
   ExperimentConfig,
+  JudgeConfig,
   load_config,
   load_environment,
 )
@@ -70,6 +72,8 @@ from judge import ARMS, JUDGE_OUTCOMES, judge_metrics, open_judge_client
 from manifest import Manifest, StepStatus
 from openevals_baseline import METRIC_KEYS as OPENEVALS_METRIC_KEYS
 from openevals_baseline import OPENEVALS_VERSION, OpenEvalsJudge, open_openevals_judge, openevals_metrics
+from promptfoo_baseline import METRIC_KEYS as PROMPTFOO_METRIC_KEYS
+from promptfoo_baseline import PROMPTFOO_VERSION, PromptfooJudge, open_promptfoo_judge, promptfoo_metrics
 from run_outputs import RunOutputs
 from service import build_service, open_database
 
@@ -294,6 +298,35 @@ def build_parser() -> argparse.ArgumentParser:
   )
   openevals.add_argument('--manifest', type=Path, default=DEFAULT_MANIFEST, help='Manifest JSONL file.')
 
+  promptfoo = commands.add_parser(
+    'promptfoo',
+    help='Score the stored traces of an ERB or WixQA run with the promptfoo baseline.',
+    description=(
+      'Repeat an ERB or WixQA collection run on its stored traces with the promptfoo checks of its benchmark, one for '
+      'each judge metric of the main arm, judged by the shared judge model. Promptfoo cannot grade plans against a '
+      'reference plan, so τ²-bench runs are refused.'
+    ),
+  )
+  promptfoo.add_argument(
+    '--source-run', type=UUID, required=True, help='ERB or WixQA collection run whose stored traces promptfoo scores.'
+  )
+  promptfoo.add_argument(
+    '--metrics',
+    nargs='+',
+    choices=PROMPTFOO_METRIC_KEYS,
+    help="Metrics to run (default: every metric of the run's benchmark).",
+  )
+  promptfoo.add_argument(
+    '--max-concurrent-samples',
+    type=_positive_int,
+    help='Samples scored at once (default: EVALUATION_MAX_CONCURRENT_SAMPLES, or 1); cost runs use 1.',
+  )
+  promptfoo.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
+  promptfoo.add_argument(
+    '--retry', type=UUID, metavar='RUN', help='Score again the unresolved samples of the latest run of the same step.'
+  )
+  promptfoo.add_argument('--manifest', type=Path, default=DEFAULT_MANIFEST, help='Manifest JSONL file.')
+
   judge = commands.add_parser(
     'judge',
     help='Score the stored traces of a collection run with the metrics of one experiment arm.',
@@ -414,6 +447,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     return asyncio.run(_score_with_agentevals(args))
   elif args.command == 'openevals':
     return asyncio.run(_score_with_openevals(args))
+  elif args.command == 'promptfoo':
+    return asyncio.run(_score_with_promptfoo(args))
   elif args.command == 'deepeval':
     return asyncio.run(_score_with_deepeval(args))
   elif args.command == 'judge':
@@ -848,8 +883,13 @@ async def _score_with_agentevals(args: argparse.Namespace) -> int:
     return [AgentEvalsTrajectoryAccuracy(judge=judge, output_token_limit=output_token_limit)]
 
   versions = {'agentevals_version': AGENTEVALS_VERSION, 'openevals_version': OPENEVALS_VERSION}
-  return await _score_with_langchain(
-    args, arm='agentevals', step=f'agentevals:{args.source_run}', versions=versions, metrics_for=metrics_for
+  return await _score_with_baseline(
+    args,
+    arm='agentevals',
+    step=f'agentevals:{args.source_run}',
+    versions=versions,
+    open_judge=lambda config, settings: open_openevals_judge(config, settings),
+    metrics_for=metrics_for,
   )
 
 
@@ -868,18 +908,59 @@ async def _score_with_openevals(args: argparse.Namespace) -> int:
   # Without --metrics, the step scores every metric of the run's benchmark.
   step = f'openevals:{args.source_run}' + (f':{"+".join(keys)}' if keys else '')
   versions = {'openevals_version': OPENEVALS_VERSION}
-  return await _score_with_langchain(args, arm='openevals', step=step, versions=versions, metrics_for=metrics_for)
+  return await _score_with_baseline(
+    args,
+    arm='openevals',
+    step=step,
+    versions=versions,
+    open_judge=lambda config, settings: open_openevals_judge(
+      config, settings, verdict_store=DEFAULT_OUTPUTS / 'openevals_verdicts.sqlite'
+    ),
+    metrics_for=metrics_for,
+  )
 
 
-async def _score_with_langchain(
+async def _score_with_promptfoo(args: argparse.Namespace) -> int:
+  """Repeat an ERB or WixQA collection run with the promptfoo metrics of its benchmark; the manifest records the step
+  and its run."""
+  keys = [key for key in PROMPTFOO_METRIC_KEYS if key in (args.metrics or ())]
+
+  def metrics_for(
+    configuration: Configuration, judge: PromptfooJudge, output_token_limit: int
+  ) -> list[EvaluationMetric]:
+    metrics = promptfoo_metrics(configuration.benchmark, judge, output_token_limit=output_token_limit)
+    if not metrics:
+      raise ValueError(
+        f'promptfoo grades no plan against a reference plan; run {args.source_run} is {configuration.id}'
+      )
+    return [metric for key, metric in metrics.items() if not keys or key in keys]
+
+  # Without --metrics, the step scores every metric of the run's benchmark.
+  step = f'promptfoo:{args.source_run}' + (f':{"+".join(keys)}' if keys else '')
+  versions = {'promptfoo_version': PROMPTFOO_VERSION}
+  return await _score_with_baseline(
+    args,
+    arm='promptfoo',
+    step=step,
+    versions=versions,
+    open_judge=lambda config, settings: open_promptfoo_judge(
+      config, settings, verdict_store=DEFAULT_OUTPUTS / 'promptfoo_verdicts.sqlite'
+    ),
+    metrics_for=metrics_for,
+  )
+
+
+async def _score_with_baseline[Judge](
   args: argparse.Namespace,
   *,
   arm: str,
   step: str,
   versions: Mapping[str, str],
-  metrics_for: Callable[[Configuration, OpenEvalsJudge, int], list[EvaluationMetric]],
+  open_judge: Callable[[JudgeConfig, GeminiJudgeSettings], AbstractAsyncContextManager[Judge]],
+  metrics_for: Callable[[Configuration, Judge, int], list[EvaluationMetric]],
 ) -> int:
-  """Repeat a collection run with the metrics of a LangChain baseline, judged as OpenEvals calls the shared judge.
+  """Repeat a collection run with the metrics of a baseline framework, judged by the shared judge as that framework
+  calls it (``open_judge``).
 
   The step completes as a judge step does: once no sample is unresolved. ``--retry`` scores again the unresolved
   samples of the step's latest attempt, and a retry that resolves them all completes the step.
@@ -908,14 +989,7 @@ async def _score_with_langchain(
   }
   run_ids: tuple[UUID, ...] = ()
   try:
-    async with (
-      open_database(settings) as db_manager,
-      open_openevals_judge(
-        judge_config,
-        judge_settings,
-        verdict_store=DEFAULT_OUTPUTS / 'openevals_verdicts.sqlite' if arm == 'openevals' else None,
-      ) as judge,
-    ):
+    async with open_database(settings) as db_manager, open_judge(judge_config, judge_settings) as judge:
       # The service's own check raises a bare RuntimeError; this one is recorded like any other database error.
       if not await db_manager.health_check():
         raise DatabaseConnectionError('Database health check failed')

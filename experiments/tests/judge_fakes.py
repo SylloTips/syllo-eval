@@ -1,4 +1,4 @@
-"""A scripted chat model in place of the shared judge's, for the judges of the baseline frameworks."""
+git """A scripted chat model in place of the shared judge's, for the judges of the baseline frameworks."""
 
 import asyncio
 from collections.abc import Callable
@@ -46,6 +46,11 @@ class FakeChatModel:
   def with_structured_output(self, *, schema: Any, method: str, include_raw: bool) -> '_Runnable':
     return _Runnable(self, {'schema': schema, 'method': method, 'include_raw': include_raw, 'options': self.options})
 
+  async def ainvoke(self, messages: list[Any]) -> AIMessage:
+    """A call for a reply in plain text, as the promptfoo judge makes: the reply is the text, or an exception."""
+    raw, reply = await _answer(self, {'options': self.options}, messages, messages_text(messages))
+    return raw.model_copy(update={'content': reply})
+
 
 class _Runnable:
   def __init__(self, chat: FakeChatModel, call: dict[str, Any]):
@@ -53,39 +58,48 @@ class _Runnable:
     self._call = call
 
   async def ainvoke(self, messages: list[Any]) -> dict[str, Any]:
-    chat = self._chat
-    prompt = prompt_text(messages)
-    call_id = f'response-{len(chat.calls) + 1}'
-    chat.calls.append({**self._call, 'messages': messages, 'id': call_id})
-    chat.load['in_flight'] += 1
-    chat.load['peak'] = max(chat.load['peak'], chat.load['in_flight'])
-    try:
-      await _pause()
-    finally:
-      chat.load['in_flight'] -= 1
-    reply = chat.replies[0](prompt) if len(chat.replies) == 1 and callable(chat.replies[0]) else chat.replies.pop(0)
-    if isinstance(reply, Exception):
-      raise reply
-    input_tokens = chat.input_tokens(prompt) if callable(chat.input_tokens) else chat.input_tokens
-    raw = AIMessage(
-      content='',
-      id=call_id,
-      response_metadata={'model_name': 'judge-1-001'},
-      usage_metadata={
-        'input_tokens': input_tokens,
-        'output_tokens': chat.output_tokens,
-        'total_tokens': input_tokens + chat.output_tokens,
-      },
-    )
+    raw, reply = await _answer(self._chat, self._call, messages, prompt_text(messages))
     if isinstance(reply, Unparsed):
       return {'raw': raw, 'parsed': None, 'parsing_error': reply.error}
     return {'raw': raw, 'parsed': reply, 'parsing_error': None}
+
+
+async def _answer(chat: FakeChatModel, call: dict[str, Any], messages: list[Any], prompt: str) -> tuple[AIMessage, Any]:
+  """Record a call and take its reply from the script: the raw message without content, and the reply."""
+  call_id = f'response-{len(chat.calls) + 1}'
+  chat.calls.append({**call, 'messages': messages, 'id': call_id})
+  chat.load['in_flight'] += 1
+  chat.load['peak'] = max(chat.load['peak'], chat.load['in_flight'])
+  try:
+    await _pause()
+  finally:
+    chat.load['in_flight'] -= 1
+  reply = chat.replies[0](prompt) if len(chat.replies) == 1 and callable(chat.replies[0]) else chat.replies.pop(0)
+  if isinstance(reply, Exception):
+    raise reply
+  input_tokens = chat.input_tokens(prompt) if callable(chat.input_tokens) else chat.input_tokens
+  raw = AIMessage(
+    content='',
+    id=call_id,
+    response_metadata={'model_name': 'judge-1-001'},
+    usage_metadata={
+      'input_tokens': input_tokens,
+      'output_tokens': chat.output_tokens,
+      'total_tokens': input_tokens + chat.output_tokens,
+    },
+  )
+  return raw, reply
 
 
 def prompt_text(messages: list[Any]) -> str:
   """The text of a call's only message: a (role, text) pair, as the DeepEval judge sends it, or an OpenAI message."""
   [message] = messages
   return message[1] if isinstance(message, tuple) else message['content']
+
+
+def messages_text(messages: list[Any]) -> str:
+  """The text of a call's LangChain messages, one per line, as the promptfoo judge sends them."""
+  return '\n'.join(str(message.text) for message in messages)
 
 
 async def _pause() -> None:

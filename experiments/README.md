@@ -12,7 +12,7 @@ the judge runs the analysis reads (`analysis/`). It relies on `datasets.get_by_n
 `evaluation_run_samples.list_by_evaluation_run` and `metric_computations.list_by_evaluation_run`. The analysis also
 reads the start time of search spans with SQL, which no repository returns.
 
-The ablations and the DeepEval, AgentEvals and OpenEvals baselines also rely on a few library internals:
+The ablations and the DeepEval, AgentEvals, OpenEvals and promptfoo baselines also rely on a few library internals:
 - `_judge_client` and `_rubric_addition`, which the built-in judge metrics set from their constructor arguments, and
   `_extract_expected_answer` of Answer Correctness;
 - the `syllo_eval.evaluation.metric_support` helpers that `ablation_metrics.py` and the baselines' modules import to
@@ -48,10 +48,11 @@ of the trace it assesses. The paper asks three questions:
   τ²-bench's own tool-calling agent.
 - **Models and configurations:** two agent models; [`configs/configurations.yaml`](configs/configurations.yaml) lists
   all 26 configurations.
-- **Comparisons:** Syllo-eval runs against three frameworks and two ablations, all with the same judge model:
+- **Comparisons:** Syllo-eval runs against four frameworks and two ablations, all with the same judge model:
   - DeepEval scores relevance, fact support and answers;
   - LangChain's AgentEvals scores τ²-bench plans, the only kind of unit it evaluates;
   - LangChain's OpenEvals scores relevance, fact support, answers and plans;
+  - promptfoo scores relevance, fact support and answers: it has no judge that grades a plan against a reference;
   - Syllo-eval-SC judges all items or claims in a single call;
   - Syllo-eval-WT reads the whole trace instead of the target spans.
 
@@ -71,6 +72,7 @@ expected output of each step.
 | `ablation_metrics.py`, `prompts/` | the SC and WT ablations, recall over the gold claims, and the ablation prompts |
 | `deepeval_baseline.py`, `deepeval_env.py` | the DeepEval baseline, and the switches DeepEval reads when it is imported |
 | `agentevals_baseline.py`, `openevals_baseline.py` | the AgentEvals and OpenEvals baselines, and the shared judge as OpenEvals calls it |
+| `promptfoo_baseline.py`, `promptfoo_worker/` | the promptfoo baseline, and the Node.js worker that runs promptfoo's checks, with its pinned packages |
 | `baseline_judge.py` | the shared judge model as the baselines call it, the calls each unit made, and the document text they judge |
 | `dify/` | the Dify agent's DSL, configuration guide, and the Compose override that runs Dify beside Phoenix |
 | `indexing/` | the search indexes of the ERB and WixQA knowledge bases: embedding model, Qdrant vector store, pipeline |
@@ -79,7 +81,7 @@ expected output of each step.
 | `docker-compose.yml`, `Dockerfile` | the campaign environment (see Setup) |
 | `analysis/` | the results tables, computed from the stored judge runs (see Analysis) |
 | `tests/` | tests on synthetic data; `ImportBenchmarkTest` and `QdrantServerTest` also write to the configured database and Qdrant (see Verification) |
-| `outputs/` | gitignored: manifest, raw trace exports, τ²-bench simulations and rewards, computations, annotation packets, stored CP and OpenEvals relevance verdicts |
+| `outputs/` | gitignored: manifest, raw trace exports, τ²-bench simulations and rewards, computations, annotation packets, stored CP, OpenEvals and promptfoo relevance verdicts, promptfoo's files |
 | `data/` | gitignored: benchmark downloads and search indexes |
 
 ## Setup
@@ -123,6 +125,18 @@ that database from the repository root, naming it in the environment:
 docker compose exec db createdb -U postgres syllo-eval-paper
 DB_NAME=syllo-eval-paper poetry run alembic upgrade head
 ```
+
+### Promptfoo worker
+
+The promptfoo baseline runs promptfoo, a Node.js framework, in a worker process beside the CLI. The worker needs
+Node.js 22.22 or later and its pinned packages:
+
+```bash
+(cd promptfoo_worker && npm ci --omit=optional)   # promptfoo 0.126.0 and its dependencies, as the lock file pins them
+```
+
+The CLI starts the worker with `node` from the path, or with the Node.js that `PROMPTFOO_WORKER_NODE` names, for
+example in `experiments/.env` when the default `node` is older. The Docker image has both.
 
 ## Benchmarks
 
@@ -469,6 +483,9 @@ answer metric's score is G-Eval's. `agentevals_baseline.py` adds the AgentEvals 
 metric replaces how Plan Correctness judges, and its score is AgentEvals' verdict, 1.0 or 0.0. `openevals_baseline.py`
 adds the OpenEvals baseline, one metric for each judge metric of the main arm. Its retrieval metrics judge each document
 or claim in its own call and keep the compared metric's scoring; its answer and plan metrics score OpenEvals' verdict.
+`promptfoo_baseline.py` adds the promptfoo baseline, one metric for each judge metric of the main arm on ERB and WixQA.
+Its relevance metric judges each document in its own call, and its recall metric all the claims of a unit in one call;
+both keep the compared metric's scoring. Its answer metric scores promptfoo's grade.
 [`METHODOLOGY.md`](METHODOLOGY.md) describes what each ablation and baseline changes.
 
 | Metric | Unit | Judge calls per unit | Compared with |
@@ -490,6 +507,10 @@ or claim in its own call and keep the compared metric's scoring; its answer and 
 | `openevals_groundedness_orbitals_claims` | one question | one per claim | `contextual_recall_orbitals_claims` |
 | `openevals_correctness` | one question | one | `answer_correctness_judge` |
 | `openevals_plan_adherence` | one τ²-bench trajectory | one | `plan_correctness_judge` |
+| `promptfoo_context_relevance` | one search call | one per document | `contextual_precision_document_judge` |
+| `promptfoo_context_recall_gold_claims` | one question | one | `contextual_recall_gold_claims_siblings_question` |
+| `promptfoo_context_recall_orbitals_claims` | one question | one | `contextual_recall_orbitals_claims_siblings_question` |
+| `promptfoo_factuality` | one question | one | `answer_correctness_judge` |
 
 - **Retrieval units:** each agent's adapter reads every search output with `search_retrieval`
   (`search_tool/search.py`):
@@ -565,26 +586,27 @@ Each framework's metrics score the units of the Syllo-eval metric they are compa
 (`configs/models.yaml`), and record every judge call. ✅ runs with `syllo-exp <framework>`; "not run" means a
 counterpart exists but no comparison of the paper uses it.
 
-| Syllo-eval metric | What it measures | DeepEval | AgentEvals | OpenEvals |
-|---|---|---|---|---|
-| NDCG@10 (`ndcg_at_10_document`, `_snippet`) | rank quality of each search against the gold documents (deterministic) | none | none | none |
-| Set precision (`set_precision_document`, `_snippet`, `_retrieved_document`) | share of retrieved documents that are gold (deterministic) | none | none | none |
-| Set recall (`set_recall_document`, `_snippet`, `_retrieved_document`) | share of gold documents retrieved (deterministic) | none | none | none |
-| Contextual precision (`contextual_precision_document_judge`, `_snippet`) | judge: are the relevant documents ranked first? | ✅ `ContextualPrecisionMetric`, a ranking in one call | none | ✅ retrieval relevance, one call per document |
-| Contextual recall over stored claims (`…_stored_claims`, ERB gold claims, WixQA Orbitals claims) | judge: is each claim supported by the retrieved documents? | ✅ `ContextualRecallMetric`, all claims in one call, ERB gold claims only | none | ✅ groundedness, one call per claim, ERB and WixQA |
-| Contextual recall over claims the judge splits off (`contextual_recall_document_judge`, `_snippet`) | the same, after the judge splits the expected answer into claims | not run: `ContextualRecallMetric` splits the expected answer into sentences itself | none | none: OpenEvals cannot split an answer into claims |
-| Contextual recall over extracted claims (`…_claim_extractor`) | the same, with Orbitals extracting the claims | not run: as for stored claims | none | not run: as for stored claims |
-| Answer correctness (`answer_correctness_judge`) | judge: does the answer match the expected one? | ✅ G-Eval Correctness, 0–10 divided by 10 | none | ✅ correctness, 1.0 or 0.0 |
-| Plan correctness (`plan_correctness_judge`) | judge: does the plan reach the reference's outcome? | none: its plan metrics grade no reference plan | ✅ trajectory accuracy, 1.0 or 0.0 | ✅ plan adherence, 1.0 or 0.0 |
-| Plan efficiency (`plan_efficiency`) | expected steps divided by executed steps (deterministic) | none: `StepEfficiencyMetric` judges DeepEval's own traces, without a reference | none: its judge folds efficiency into one verdict, and its matches check which calls were made, not how many | none |
-| LLM calls (`llm_calls`) | number of LLM spans in the trace | none | none | none |
+| Syllo-eval metric | What it measures | DeepEval | AgentEvals | OpenEvals | promptfoo |
+|---|---|---|---|---|---|
+| NDCG@10 (`ndcg_at_10_document`, `_snippet`) | rank quality of each search against the gold documents (deterministic) | none | none | none | none |
+| Set precision (`set_precision_document`, `_snippet`, `_retrieved_document`) | share of retrieved documents that are gold (deterministic) | none | none | none | none |
+| Set recall (`set_recall_document`, `_snippet`, `_retrieved_document`) | share of gold documents retrieved (deterministic) | none | none | none | none |
+| Contextual precision (`contextual_precision_document_judge`, `_snippet`) | judge: are the relevant documents ranked first? | ✅ `ContextualPrecisionMetric`, a ranking in one call | none | ✅ retrieval relevance, one call per document | ✅ `context-relevance`, one call per document |
+| Contextual recall over stored claims (`…_stored_claims`, ERB gold claims, WixQA Orbitals claims) | judge: is each claim supported by the retrieved documents? | ✅ `ContextualRecallMetric`, all claims in one call, ERB gold claims only | none | ✅ groundedness, one call per claim, ERB and WixQA | ✅ `context-recall`, all claims in one call, ERB and WixQA |
+| Contextual recall over claims the judge splits off (`contextual_recall_document_judge`, `_snippet`) | the same, after the judge splits the expected answer into claims | not run: `ContextualRecallMetric` splits the expected answer into sentences itself | none | none: OpenEvals cannot split an answer into claims | not run: `context-recall` splits the expected answer into sentences itself |
+| Contextual recall over extracted claims (`…_claim_extractor`) | the same, with Orbitals extracting the claims | not run: as for stored claims | none | not run: as for stored claims | not run: as for stored claims |
+| Answer correctness (`answer_correctness_judge`) | judge: does the answer match the expected one? | ✅ G-Eval Correctness, 0–10 divided by 10 | none | ✅ correctness, 1.0 or 0.0 | ✅ `factuality`, 1.0 or 0.0 |
+| Plan correctness (`plan_correctness_judge`) | judge: does the plan reach the reference's outcome? | none: its plan metrics grade no reference plan | ✅ trajectory accuracy, 1.0 or 0.0 | ✅ plan adherence, 1.0 or 0.0 | none: `trajectory:goal-success` grades no reference plan |
+| Plan efficiency (`plan_efficiency`) | expected steps divided by executed steps (deterministic) | none: `StepEfficiencyMetric` judges DeepEval's own traces, without a reference | none: its judge folds efficiency into one verdict, and its matches check which calls were made, not how many | none | none: `trajectory:step-count` checks a step count against bounds the user sets |
+| LLM calls (`llm_calls`) | number of LLM spans in the trace | none | none | none | none: `trace-span-count` checks a span count against bounds the user sets |
 
 The deterministic metrics score typed trace observations against gold labels or the trace's structure: gold document
 ids, ranks, step counts and LLM spans. None of the frameworks reads those from a test case: DeepEval's trace metrics
-need DeepEval's own traces, AgentEvals reads messages or LangGraph thread histories, and OpenEvals reads text. In the
-paper they are the references the judges are ranked against (RQ2). DeepEval's `ToolCorrectnessMetric` and AgentEvals'
-trajectory match, which OpenEvals copies, compare executed tool calls with expected ones; no Syllo-eval metric does,
-and the plan analysis takes that check from τ²-bench itself.
+need DeepEval's own traces, AgentEvals reads messages or LangGraph thread histories, OpenEvals reads text, and
+promptfoo's trace checks read the raw spans of the runs it starts, by span name and attribute. In the paper they are
+the references the judges are ranked against (RQ2). DeepEval's `ToolCorrectnessMetric`, AgentEvals' trajectory match,
+which OpenEvals copies, and promptfoo's `trajectory:tool-sequence` and `trajectory:tool-args-match` compare executed
+tool calls with expected ones; no Syllo-eval metric does, and the plan analysis takes that check from τ²-bench itself.
 
 ## DeepEval baseline
 
@@ -662,6 +684,35 @@ poetry run syllo-exp openevals --source-run <collection run id> --retry <run id>
 - **Completion, retries, requirements, cost, pins and offline:** as for the AgentEvals baseline. A run of an ERB or
   WixQA configuration makes one judge call per document of every search and per claim, so `--retry` re-scores only
   the samples a provider error left unresolved.
+
+## Promptfoo baseline
+
+```bash
+poetry run syllo-exp promptfoo --source-run <ERB or WixQA collection run id>   # every metric of its benchmark
+poetry run syllo-exp promptfoo --source-run <collection run id> --metrics relevance   # some of them
+poetry run syllo-exp promptfoo --source-run <collection run id> --retry <run id>      # unresolved samples
+```
+
+- **What it does:** it repeats a finished ERB or WixQA collection run, as `judge` takes it, on its stored traces with
+  the promptfoo metrics of its benchmark, one for each judge metric of the main arm:
+
+  | Benchmark | `relevance` | `recall` | `answer` |
+  |---|---|---|---|
+  | ERB | context relevance (vs CP) | context recall over the gold claims (vs CR over `expected_claims_gold`) | factuality (vs AC) |
+  | WixQA | context relevance (vs CP) | context recall over the Orbitals claims (vs CR over `expected_claims_orbitals`) | factuality (vs AC) |
+
+  Promptfoo has no judge that grades a plan against a reference plan, so the command refuses a τ²-bench run.
+- **Worker:** promptfoo is a Node.js framework, so the command starts its worker (`promptfoo_worker/worker.mjs`, see
+  Setup) and stops it at the end. The worker runs promptfoo's checks and sends each of their judge calls back to
+  Python, which calls the shared judge and records the call. A Node.js older than 22.22, or an installed promptfoo
+  other than the pinned one, fails the step before any scoring.
+- **Run metadata, manifest, completion and retries:** as for the OpenEvals baseline, with the arm `promptfoo`, the step
+  `promptfoo:<source run>`, followed by `:<metrics>` when `--metrics` selects them, and the promptfoo version.
+- **Requirements and cost:** as for the DeepEval baseline, plus the worker's Node.js and packages.
+- **Pins:** `promptfoo_worker/package.json` pins promptfoo 0.126.0, its latest release, and `package-lock.json` pins
+  every package beneath it; `npm ci` installs exactly those.
+- **Offline:** the worker turns off promptfoo's telemetry, update checks, remote grading and response cache, keeps its
+  files in `outputs/promptfoo/`, and sends its warnings and errors to stderr, where the command logs them.
 
 ## Collection
 
@@ -891,6 +942,9 @@ that the researchers a failed one leaves running stop with the call. `DeepAgentG
 `tests/test_deep_agent.py`) runs the deep agent's graph the same way: the searches of the orchestrator and of a
 sub-agent, a rejected search, and a search result moved to the agent's files, whose span still holds the ten documents.
 
+`PromptfooWorkerTest` (in `tests/test_promptfoo_baseline.py`) runs promptfoo's own checks in the real worker, with the
+judge's replies scripted. It needs the worker's Node.js and packages (see Setup), and is skipped without them.
+
 The τ²-bench runtime has its own tests, which run in its environment on the fetched files. They check the spans of a
 simulation offline, with litellm's mock responses:
 
@@ -908,7 +962,8 @@ The parent project's `poetry run ruff check .` and `poetry run ruff format .` al
    - the main pass and two retests, and the SC and WT ablations (`syllo-exp judge`);
    - the DeepEval baseline (`syllo-exp deepeval`);
    - the AgentEvals baseline, on the τ²-bench runs (`syllo-exp agentevals`);
-   - the OpenEvals baseline (`syllo-exp openevals`).
+   - the OpenEvals baseline (`syllo-exp openevals`);
+   - the promptfoo baseline, on the ERB and WixQA runs (`syllo-exp promptfoo`).
 3. **Construct.** RQ3 lists and padded traces are imported as new traces.
 4. **Annotate.** Humans grade 240 answers and verify ERB facts.
 5. **Analyze.** Tables 2–4 and every red placeholder are regenerated from the exports.

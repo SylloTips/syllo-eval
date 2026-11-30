@@ -250,8 +250,8 @@ and a simulated customer take turns until one of them ends the conversation.
     configuration, as pooled relevance judgments do, while each retest judges them again. A reused verdict reports the
     original call's usage and latency, so costs do not depend on the order of the runs. Two runs that miss the same
     verdict at once both call the judge; each reports its own call and takes the verdict stored first.
-- DeepEval, OpenEvals and the ablations receive the same units with the same document text, and AgentEvals the same
-  plan units.
+- DeepEval, OpenEvals, promptfoo and the ablations receive the same units with the same document text, and AgentEvals
+  the same plan units.
 - **Answers (AC):** one unit per question.
 - **Plans (PC):** one unit per τ²-bench trajectory. The executed steps are its tool calls, with each call's arguments
   as the step input and its result as the step output. The plan judge also sees each step's status.
@@ -272,10 +272,10 @@ then the unit's documents and all its claims, numbered; then the number and text
 built-in prompt v2. The first main pass scored CR with v1, which gave each call neither the question nor the other
 claims; v2 aligns CR better with set recall, so every reported CR uses it, and the v1 scores are kept only as a
 record of the change. A unit with at least two claims keeps the first turn in a Gemini explicit
-cache for the duration of its calls, as the library does with every Gemini judge. The ablations and DeepEval make one
-call per unit, so they keep their single-turn prompts and no cache. OpenEvals makes one call per claim, its prompt
-holding all the unit's documents before the claim. The prompt is unchanged, but a unit with at least two claims keeps
-the prompt up to the claim in a Gemini explicit cache, as Syllo-eval does, and each call sends the claim after it.
+cache for the duration of its calls, as the library does with every Gemini judge. The ablations, DeepEval and promptfoo
+make one call per unit, so they keep their single-turn prompts and no cache. OpenEvals makes one call per claim, its
+prompt holding all the unit's documents before the claim. The prompt is unchanged, but a unit with at least two claims
+keeps the prompt up to the claim in a Gemini explicit cache, as Syllo-eval does, and each call sends the claim after it.
 
 ## Ablations
 
@@ -454,6 +454,82 @@ only how it judges, so units, skip rules and result metadata stay those of the c
   copy of AgentEvals' trajectory evaluators, which the AgentEvals baseline runs.
 - **Cost:** every OpenEvals call is recorded as a judge call, as DeepEval's are.
 
+## Promptfoo baseline
+
+Promptfoo 0.126.0, pinned in `promptfoo_worker/package.json` with every package beneath it in the lock file, is called
+on the units of the main pass (`promptfoo_baseline.py`), with one metric for each judge metric of the main arm on ERB
+and WixQA. Promptfoo is a Node.js framework, so its checks, which it calls assertions, run in a Node.js worker
+(`promptfoo_worker/worker.mjs`) through promptfoo's own library function, `assertions.runAssertion`. Promptfoo normally
+runs the agent and then grades its output; here, as in DeepEval's test-case mode, each check grades a stored unit.
+Each metric subclasses the Syllo-eval metric it is compared with and replaces only how it judges, so units, skip rules
+and result metadata stay those of the compared metric.
+
+- **Checks:** each metric runs one of promptfoo's built-in checks with its default prompt, parsing and pass threshold.
+  The unit's inputs reach promptfoo as the check's test variables.
+- **Relevance:** `context-relevance`, compared with Contextual Precision.
+  - Each document of a ranking is judged in its own call, with the search request as the query and the document as
+    the only chunk of context. The prompt, from Ragas, asks the judge for the sentences "absolutely required" to
+    answer the query, or for "Insufficient Information". With one chunk, the check scores 1 when the judge quotes a
+    sentence of the document and 0 otherwise, so promptfoo's default threshold of 0.5 gives one decision per document.
+    Contextual Precision scores the decisions with its own formula, as in the OpenEvals arm.
+  - Promptfoo's usual way judges all the chunks of a retrieval in one call and scores the share of chunks quoted, which
+    gives no decision per document.
+  - The prompt reads no reference: it never sees the expected answer. It asks for the minimum needed to answer, so a
+    relevant document that the answer does not require can be rejected.
+- **Fact support:** `context-recall`, compared with Contextual Recall over stored claims.
+  - All the claims of a unit are judged in one call, given one claim per line as the expected answer, against all the
+    unit's retrieved documents as chunks of context. The prompt, from Ragas, asks the judge to classify each sentence
+    of the answer as `[Attributed]` or `[Not Attributed]`, and promptfoo reads the lines that hold one of these labels.
+  - The classifications are matched to the claims by position, and Contextual Recall scores them. A unit fails as
+    misaligned unless it gets exactly one classification per claim, or as truncated when the count is wrong and the
+    output reached the judge's output limit. A claim that spans lines is refused rather than split, as in the DeepEval
+    arm.
+  - It runs over the ERB gold claims and over the WixQA Orbitals claims, as the main pass does.
+- **Answers:** `factuality`, compared with Answer Correctness, with the question, the answer, and the expected answer
+  as the reference.
+  - The prompt, adapted from OpenAI's evals, puts the answer in one of five categories: a subset of the expected answer,
+    a superset of it, the same details, a disagreement with it, or differences that do not matter for factuality.
+  - With promptfoo's default scores, only a disagreement fails and scores 0.0. Every other category scores 1.0, so a
+    correct but incomplete answer scores as a complete one.
+- **Plans:** no promptfoo arm, as for DeepEval.
+  - Promptfoo's only judge for agent runs, `trajectory:goal-success`, grades whether the agent reached a goal and reads
+    no reference plan. A trajectory that reaches the goal with a plan that Plan Correctness rejects can pass it.
+  - Its reference checks, `trajectory:tool-sequence` and `trajectory:tool-args-match`, are deterministic checks of the
+    kind of τ²-bench's action check, which the plan analysis takes from τ²-bench itself.
+- **Inputs:** each document is its title, a blank line and its content, as in the other arms. Promptfoo joins the
+  chunks of context with blank lines and inserts them in its prompts as they are. The claims and the expected answer
+  are test variables too, so promptfoo never renders them as templates.
+- **Judge:**
+  - The model, temperature, thinking level, timeout, concurrency limit and rate-limit retries are the shared judge's.
+  - Each grading prompt goes to the judge as promptfoo's own Gemini provider sends it. A prompt that is a JSON list of
+    chat messages goes as those messages, with the system text as the system instruction (factuality); any other
+    prompt goes as one user message (relevance and fact support).
+  - The reply is plain text: promptfoo asks for no structured output and parses the text itself. No output limit is
+    set, as promptfoo's Gemini provider sets none.
+  - A reply promptfoo cannot read, such as factuality without a JSON category or relevance that quotes nothing from
+    the document, fails the unit as `invalid_output`, and so does a reply without text. Promptfoo never asks again.
+  - Promptfoo reports a judge call that failed, such as one stopped by a provider error, as a failed grade. The
+    baseline fails the unit with that call's own error instead, so the unit keeps its class, such as `provider`, and
+    is scored again with `--retry`.
+- **Offline:** the worker turns off promptfoo's telemetry, update checks, remote grading and response cache, and keeps
+  its files in `outputs/promptfoo/`.
+- **Calls:** as in the OpenEvals arm. The calls of a unit run concurrently, under the judge's concurrency limit; the
+  first failure cancels the others and fails the unit, counting the usage of every call that returned. Relevance
+  reuses verdicts as the main arm reuses its CP verdicts: an identical check, the same question and document, is
+  judged and graded once per sample, and its grading is stored in `outputs/promptfoo_verdicts.sqlite` for the other
+  configurations' runs. The key is the check, the promptfoo version and the judge's model, temperature and thinking
+  level. A check that failed, such as one whose reply promptfoo could not read, is neither reused nor stored.
+- **Analyses:** relevance gives one decision per document and fact support one per claim, as Contextual Precision and
+  Recall do; answers give one score per unit, 1.0 or 0.0. As in the OpenEvals arm, each relevance call sees one
+  document, so its decisions cannot depend on the list's length or the item's position; fact support reads the whole
+  list in one call, so it does test length.
+- **Checks left out:**
+  - `context-faithfulness` and `answer-relevance`, which grade answers in ways no compared metric does;
+  - `g-eval`, `llm-rubric` and `model-graded-closedqa`, which need a rubric of the user's;
+  - the trace checks, such as `trace-span-count` and `trajectory:step-count`, which test a count against bounds the
+    user sets rather than score it.
+- **Cost:** every promptfoo call is recorded as a judge call, as DeepEval's are.
+
 ## Aggregation
 
 - **Question scores:**
@@ -552,9 +628,11 @@ only how it judges, so units, skip rules and result metadata stay those of the c
     validate, up to `output_attempts` (3) in `configs/models.yaml`, so there `invalid_output` means every attempt
     failed; refusals and outputs at their token limit are not asked again, and each attempt's usage counts with its
     call;
-  - the DeepEval, AgentEvals and OpenEvals judges never ask again, so there `invalid_output` means one failed attempt.
-    OpenEvals' relevance and fact support make one call per document or claim, and a single invalid output fails the
-    whole unit: a search unit of ten documents fails about ten times as often as a unit judged in one call;
+  - the DeepEval, AgentEvals, OpenEvals and promptfoo judges never ask again, so there `invalid_output` means one
+    failed attempt. In the promptfoo arm it is a reply that promptfoo's own parser cannot read, or a reply without
+    text. OpenEvals' relevance and fact support, and promptfoo's relevance, make one call per document or claim, and a
+    single invalid output fails the whole unit: a search unit of ten documents fails about ten times as often as a unit
+    judged in one call;
   - `provider` and `trace_load` are infrastructure failures: the unit is re-run in every arm, not counted.
   - A judge run with such a failure, or with a unit that failed without a recorded class, is incomplete: the manifest
     records its step as failed, with the failed units per metric and class.

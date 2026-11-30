@@ -23,14 +23,17 @@ packages = [
   {include = "judge.py"},
   {include = "manifest.py"},
   {include = "openevals_baseline.py"},
+  {include = "promptfoo_baseline.py"},
   {include = "run_outputs.py"},
   {include = "service.py"},
 ]
 # Read or run at run time from beside config.py, so they must ship in the wheel as well. The tau2 runtime runs in its own
-# environment (scripts/setup-tau2.sh).
+# environment (scripts/setup-tau2.sh), and the promptfoo worker on Node.js, with the packages `npm ci` installs.
 include = [
   {path = "prompts/*.md", format = ["sdist", "wheel"]},
   {path = "tau2_runtime/*", format = ["sdist", "wheel"]},
+  {path = "promptfoo_worker/worker.mjs", format = ["sdist", "wheel"]},
+  {path = "promptfoo_worker/package*.json", format = ["sdist", "wheel"]},
 ]
 
 [tool.poetry.scripts]
