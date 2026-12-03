@@ -6,6 +6,10 @@ from uuid import UUID
 
 from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.plan.correctness_judge import PlanCorrectnessJudgeMetric
+from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judge import (
+  ContextualPrecisionDocumentJudgeMetric,
+  ContextualPrecisionJudgment,
+)
 from syllo_eval.evaluation.metrics.implementations.rag.ndcg_at_10 import NdcgAt10DocumentMetric
 from syllo_eval.infrastructure import DatabaseManager
 from syllo_eval.model import MetricComputation, MetricComputationStatus
@@ -33,7 +37,7 @@ from config import Configuration
 from deepeval_baseline import DeepEvalAnswerCorrectness, DeepEvalGoldClaimsContextualRecall
 
 ARMS = ('main', 'sc', 'wt', 'deepeval')
-COLUMNS = ('PC', 'AC', 'CP', 'CR', 'R', 'R on CR', 'NDCG@10')
+COLUMNS = ('PC', 'AC', 'CP', 'Gold CP', 'CR', 'R', 'R on CR', 'NDCG@10')
 LABELS = {
   **{metric.metric_name: 'PC' for metric in (PlanCorrectnessJudgeMetric, PlanCorrectnessWT)},
   **{
@@ -52,8 +56,8 @@ LABELS = {
   },
 }
 SOURCE_LABELS = {RetrievedSetRecall.metric_name: 'R', NdcgAt10DocumentMetric.metric_name: 'NDCG@10'}
-RETRIEVAL = frozenset({'CP', 'CR', 'R', 'NDCG@10'})
-RANKING = frozenset({'CP', 'NDCG@10'})
+RETRIEVAL = frozenset({'CP', 'Gold CP', 'CR', 'R', 'NDCG@10'})
+RANKING = frozenset({'CP', 'Gold CP', 'NDCG@10'})
 NO_SEARCH = 'No spans found'
 NO_ANSWER = 'Trace does not provide an answer'
 UNAVAILABLE = 'Document retrieval unavailable'
@@ -68,7 +72,10 @@ def question_scores(
   units: defaultdict[tuple[str, UUID], list[MetricComputation]] = defaultdict(list)
   for computation in computations:
     if computation.metric in labels:
-      units[(labels[computation.metric], sample_ids[computation.evaluation_run_sample_id])].append(computation)
+      sample_id = sample_ids[computation.evaluation_run_sample_id]
+      units[(labels[computation.metric], sample_id)].append(computation)
+      if labels[computation.metric] == 'NDCG@10':
+        units[('Gold CP', sample_id)].append(computation)
   unavailable = {
     sample_id
     for (label, sample_id), group in units.items()
@@ -79,12 +86,14 @@ def question_scores(
   }
   scores: defaultdict[str, dict[UUID, float]] = defaultdict(dict)
   for (label, sample_id), group in units.items():
-    if (label in RETRIEVAL and sample_id in unavailable) or (label == 'NDCG@10' and not gold.get(sample_id)):
+    if (label in RETRIEVAL and sample_id in unavailable) or (
+      label in ('Gold CP', 'NDCG@10') and not gold.get(sample_id)
+    ):
       continue
     values: list[float] = []
     for computation in group:
       if computation.status is MetricComputationStatus.COMPLETED and computation.score is not None:
-        values.append(computation.score)
+        values.append(gold_cp(computation, gold[sample_id]) if label == 'Gold CP' else computation.score)
       elif computation.status is MetricComputationStatus.FAILED:
         require_judge_outcome(computation)
     skips = [c.error_message or '' for c in group if c.status is MetricComputationStatus.SKIPPED]
@@ -93,6 +102,19 @@ def question_scores(
     elif any(skip.startswith(NO_SEARCH if label in RANKING else NO_ANSWER) for skip in skips):
       scores[label][sample_id] = 0.0
   return dict(scores)
+
+
+def gold_cp(computation: MetricComputation, relevant: frozenset[str]) -> float:
+  metadata = computation.metadata or {}
+  return mean(
+    ContextualPrecisionDocumentJudgeMetric._score(
+      [
+        ContextualPrecisionJudgment(rank=rank, retrieved_id=item, relevant=item in relevant, reasoning='')
+        for rank, item in enumerate(ranking['ranked_ids'], 1)
+      ]
+    )[0]
+    for ranking in metadata.get('rankings') or [metadata]
+  )
 
 
 def with_r_on_cr(scores: Mapping[str, Mapping[UUID, float]]) -> dict[str, Mapping[UUID, float]]:

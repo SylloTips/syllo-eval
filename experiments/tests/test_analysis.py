@@ -203,6 +203,7 @@ def _unit(
   score: float | None = None,
   skip: str | None = None,
   failure: str | None = None,
+  ranked: list[str] | None = None,
 ) -> MetricComputation:
   status = (
     MetricComputationStatus.FAILED
@@ -220,7 +221,7 @@ def _unit(
     score=score,
     status=status,
     error_message=skip,
-    metadata={'failure': failure} if failure else None,
+    metadata={'failure': failure} if failure else {'ranked_ids': ranked} if ranked else None,
   )
 
 
@@ -244,14 +245,20 @@ class QuestionScoresTest(unittest.TestCase):
   def test_each_question_weighs_the_same_whatever_its_number_of_searches(self) -> None:
     found = self._scores(
       {
-        'one': [('cp', {'score': 0.9}), ('ndcg', {'score': 0.6})],
-        'many': [('cp', {'score': 0.1})] * 4 + [('ndcg', {'score': 0.2}), ('ndcg', {'score': 0.4})],
+        'one': [('cp', {'score': 0.9}), ('ndcg', {'score': 0.6, 'ranked': ['x', 'g']})],
+        'many': [
+          *[('cp', {'score': 0.1})] * 4,
+          ('ndcg', {'score': 0.2, 'ranked': ['g']}),
+          ('ndcg', {'score': 0.4, 'ranked': ['x', 'y', 'g']}),
+        ],
       },
       {'one': frozenset({'g'}), 'many': frozenset({'g'})},
     )
 
     self.assertEqual(found['CP'], {'one': 0.9, 'many': 0.1})
     self.assertAlmostEqual(found['NDCG@10']['many'], 0.3)
+    self.assertEqual(found['Gold CP']['one'], 0.5)
+    self.assertAlmostEqual(found['Gold CP']['many'], 2 / 3)
 
   def test_skips_score_zero_or_leave_the_question_out_as_the_methodology_says(self) -> None:
     no_search = 'No spans found for target span type "retrieval".'
@@ -277,6 +284,7 @@ class QuestionScoresTest(unittest.TestCase):
 
     self.assertEqual(found['CP'], {'no_search': 0.0, 'no_gold': 0.0, 'failed': 1.0})
     self.assertEqual(found['NDCG@10'], {'no_search': 0.0})
+    self.assertEqual(found['Gold CP'], {'no_search': 0.0})
     self.assertEqual(found['CR'], {'no_search': 0.0})
     self.assertEqual(found['AC'], {'no_answer': 0.0})
     self.assertNotIn('PC', found)

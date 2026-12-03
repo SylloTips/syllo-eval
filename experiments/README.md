@@ -22,6 +22,7 @@ The ablations and the DeepEval, AgentEvals and OpenEvals baselines also rely on 
   prompt version needs new ablation prompts;
 - `LangChainLlmJudgeClient._usage` and `GeminiLlmJudgeClient._retry_delay_seconds`, with which the baselines' judge
   (`baseline_judge.py`) reads usage and retries rate limits as the library's judge client does;
+- contextual precision's `_score`, with which the analysis scores `Gold CP` with CP's formula;
 - `shared_prompt_prefix`, contextual recall's `_judge_claims_sharing_prefix` and the Gemini judge's `_CACHE_TTL`, with
   which OpenEvals' fact support keeps a unit's documents in an explicit cache as Syllo-eval's contextual recall does.
 
@@ -835,15 +836,16 @@ write.
   for PC). A `mean` row per benchmark and measure averages the three pairs once all three are in.
 - `scores` (Table 3) gives each run's configuration scores (`--arms`: `main`, `sc`, `wt`, `deepeval`), the mean of its
   per-question scores, as METHODOLOGY's *Aggregation* defines them, with the number of questions behind each; R and
-  NDCG@10 come from the source run. `R on CR` is R over the questions CR scores, such as ERB's Basic and Semantic
-  questions; its count matches CR's when every such question has an R. The run report's score statistics pool every
-  computation instead, so they weigh a question by its number of searches and are not these scores. Printed values
+  NDCG@10 come from the source run. `Gold CP` scores each ranking of NDCG@10 with CP's formula, the gold documents being
+  the relevant ones, on NDCG@10's questions. `R on CR` is R over the questions CR scores, such as ERB's Basic and
+  Semantic questions; its count matches CR's when every such question has an R. The run report's score statistics pool
+  every computation instead, so they weigh a question by its number of searches and are not these scores. Printed values
   round half up, as the paper does.
-- `rankings` (RQ2; `--arms`: `main`, `sc`, `deepeval`) ranks the six reported configurations of each benchmark,
-  arm and repetition by their `scores` (Table 3) for AC, CP, CR, R, `R on CR` and NDCG@10, each with its number of
-  questions. Kendall τ-b compares each ranking with its reference from *RQ2 references*: CP's with NDCG@10's, CR's with
-  R's and with `R on CR`'s. Tied scores share a rank. A configuration without a run, or without scores for the metric,
-  shows –, and leaves the metric and its reference without τ.
+- `rankings` (RQ2; `--arms`: `main`, `sc`, `deepeval`) ranks the six reported configurations of each benchmark, arm and
+  repetition by their `scores` (Table 3) for AC, CP, `Gold CP`, CR, R, `R on CR` and NDCG@10, each with its number of
+  questions. Kendall τ-b compares each ranking with its reference from *RQ2 references*: CP's with `Gold CP`'s and
+  NDCG@10's, CR's with R's and with `R on CR`'s. Tied scores share a rank. A configuration without a run, or without
+  scores for the metric, shows –, and leaves the metric and its reference without τ.
 - `power` (RQ2 Discriminative power; `--arms`: `main`, `sc`, `deepeval`) gives, for each benchmark, arm,
   repetition and metric of `rankings`, the share of the 15 pairs of the six configurations whose scores differ
   significantly, as METHODOLOGY's *RQ2 references* define it: a paired bootstrap of each pair's per-question
