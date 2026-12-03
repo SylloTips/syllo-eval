@@ -13,11 +13,16 @@ from syllo_eval.infrastructure.unit_of_work import UnitOfWork
 from syllo_eval.model import GroundTruthKey, MetricComputationStatus
 
 from ablation_metrics import PlanCorrectnessWT
+from agentevals_baseline import AgentEvalsTrajectoryAccuracy
 from analysis.runs import JudgeRun, finished_runs, judge_runs, load_attempts, require_judge_outcome, rounded
 from config import Configuration
+from openevals_baseline import OpenEvalsPlanAdherence
 
-ARMS = ('main', 'wt')
-PC_METRICS = frozenset({PlanCorrectnessJudgeMetric.metric_name, PlanCorrectnessWT.metric_name})
+ARMS = ('main', 'wt', 'agentevals', 'openevals')
+PC_METRICS = frozenset(
+  metric.metric_name
+  for metric in (PlanCorrectnessJudgeMetric, PlanCorrectnessWT, AgentEvalsTrajectoryAccuracy, OpenEvalsPlanAdherence)
+)
 COLUMNS = ('trajectories', 'rewarded', 'pc_auroc', 'matching_auroc', 'deviating', 'deviating_pc', 'deviating_matching')
 
 
@@ -140,7 +145,8 @@ async def trajectories(
       score, rewarded, follows, trace = sources[run.source_run_id][sample_ids[computation.evaluation_run_sample_id]]
       scored.append((trace, Trajectory(computation.score, score, rewarded, follows)))
     found.append((run, scored))
-  return found, {trace for source in sources.values() for *_, trace in source.values()}
+  cohort = {run.source_run_id for run in runs if run.arm in cohort_arms}
+  return found, {trace for source in cohort for *_, trace in sources[source].values()}
 
 
 async def plans(

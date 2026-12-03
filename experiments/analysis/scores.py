@@ -22,6 +22,7 @@ from ablation_metrics import (
   PlanCorrectnessWT,
   RetrievedSetRecall,
 )
+from agentevals_baseline import AgentEvalsTrajectoryAccuracy
 from analysis.relevance import CP_METRICS
 from analysis.runs import (
   REPORTED_AGENTS,
@@ -35,14 +36,23 @@ from analysis.runs import (
 )
 from config import Configuration
 from deepeval_baseline import DeepEvalAnswerCorrectness, DeepEvalGoldClaimsContextualRecall
+from openevals_baseline import (
+  OpenEvalsCorrectness,
+  OpenEvalsGoldClaimsGroundedness,
+  OpenEvalsOrbitalsClaimsGroundedness,
+  OpenEvalsPlanAdherence,
+)
 
-ARMS = ('main', 'sc', 'wt', 'deepeval')
+ARMS = ('main', 'sc', 'wt', 'deepeval', 'agentevals', 'openevals')
 COLUMNS = ('PC', 'AC', 'CP', 'Gold CP', 'CR', 'R', 'R on CR', 'NDCG@10')
 LABELS = {
-  **{metric.metric_name: 'PC' for metric in (PlanCorrectnessJudgeMetric, PlanCorrectnessWT)},
+  **{
+    metric.metric_name: 'PC'
+    for metric in (PlanCorrectnessJudgeMetric, PlanCorrectnessWT, AgentEvalsTrajectoryAccuracy, OpenEvalsPlanAdherence)
+  },
   **{
     metric.metric_name: 'AC'
-    for metric in (AnswerCorrectnessJudgeMetric, AnswerCorrectnessWT, DeepEvalAnswerCorrectness)
+    for metric in (AnswerCorrectnessJudgeMetric, AnswerCorrectnessWT, DeepEvalAnswerCorrectness, OpenEvalsCorrectness)
   },
   **{metric: 'CP' for metric in CP_METRICS},
   **{
@@ -52,6 +62,8 @@ LABELS = {
       OrbitalsClaimsContextualRecall,
       GoldClaimsContextualRecallSC,
       DeepEvalGoldClaimsContextualRecall,
+      OpenEvalsGoldClaimsGroundedness,
+      OpenEvalsOrbitalsClaimsGroundedness,
     )
   },
 }
