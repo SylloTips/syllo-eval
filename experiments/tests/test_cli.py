@@ -30,6 +30,7 @@ from indexing.pipeline import EmbedOutcome, LoadOutcome
 from indexing.vector_store import VectorStoreError
 from manifest import Manifest, StepStatus
 from openevals_baseline import OPENEVALS_VERSION, openevals_metrics
+from promptfoo_baseline import PROMPTFOO_VERSION, promptfoo_metrics
 
 
 # Patching cli.httpx.Client patches the shared httpx module, so keep the real class for the mock client.
@@ -664,8 +665,8 @@ class DeepEvalCliTest(unittest.TestCase):
       self._deepeval('--max-concurrent-samples', '0')
 
 
-class _LangChainCliTestCase(unittest.TestCase):
-  """Runs a LangChain baseline command with the database, judge, source run and service replaced by fakes."""
+class _BaselineCliTestCase(unittest.TestCase):
+  """Runs a baseline command with the database, judge, source run and service replaced by fakes."""
 
   COMMAND = ''
   METRIC = ''
@@ -728,6 +729,7 @@ class _LangChainCliTestCase(unittest.TestCase):
         patch('cli.load_environment'),
         patch('cli.open_database', fake_database),
         patch('cli.open_openevals_judge', fake_judge),
+        patch('cli.open_promptfoo_judge', fake_judge),
         patch('cli._collection_run', collection_run),
         patch('cli._unresolved_samples', self.unresolved_samples),
         patch('cli._retry_samples', self.retry_samples),
@@ -748,7 +750,7 @@ class _LangChainCliTestCase(unittest.TestCase):
     return status, output
 
 
-class AgentEvalsCliTest(_LangChainCliTestCase):
+class AgentEvalsCliTest(_BaselineCliTestCase):
   COMMAND = 'agentevals'
   METRIC = 'agentevals_trajectory_accuracy'
 
@@ -916,7 +918,7 @@ class AgentEvalsCliTest(_LangChainCliTestCase):
       self._agentevals('--max-concurrent-samples', '0')
 
 
-class OpenEvalsCliTest(_LangChainCliTestCase):
+class OpenEvalsCliTest(_BaselineCliTestCase):
   COMMAND = 'openevals'
   METRIC = 'openevals_correctness'
   ERB_METRICS = ['openevals_retrieval_relevance', 'openevals_groundedness_gold_claims', 'openevals_correctness']
@@ -1028,6 +1030,145 @@ class OpenEvalsCliTest(_LangChainCliTestCase):
 
     with redirect_stderr(io.StringIO()):
       status, _ = self._openevals()
+
+    self.assertEqual(status, 2)
+    self.db_manager.health_check.assert_not_awaited()
+    self.assertFalse(self.manifest.exists())
+
+
+class PromptfooCliTest(_BaselineCliTestCase):
+  COMMAND = 'promptfoo'
+  METRIC = 'promptfoo_factuality'
+  ERB_METRICS = ['promptfoo_context_relevance', 'promptfoo_context_recall_gold_claims', 'promptfoo_factuality']
+
+  def setUp(self) -> None:
+    super().setUp()
+    self.configuration = SimpleNamespace(id='erb/react/gpt', benchmark='erb')
+
+  def _promptfoo(self, *args: str) -> tuple[int, str]:
+    factory = MagicMock(wraps=promptfoo_metrics)
+    status, output = self._command(*args, patches=[patch('cli.promptfoo_metrics', factory)])
+    if factory.called:
+      self.assertEqual(factory.call_args.args, (self.configuration.benchmark, self.judge))
+      self.assertEqual(factory.call_args.kwargs, {'output_token_limit': 65536})
+    return status, output
+
+  def _scored_metrics(self) -> list[str]:
+    return [metric.name for metric in self.build_service.call_args.kwargs['metrics']]
+
+  def test_scores_every_metric_of_the_run_benchmark_by_default_and_records_the_run(self) -> None:
+    self._finishing(EvaluationStatus.COMPLETED)
+    self._computation(MetricComputationStatus.FAILED, 'invalid_output')
+
+    status, output = self._promptfoo('--max-concurrent-samples', '1')
+
+    self.assertEqual(status, 0, output)
+    step = f'promptfoo:{self.source_run}'
+    self.service.repeat_evaluation.assert_awaited_once_with(
+      source_run_id=self.source_run,
+      metrics=self.ERB_METRICS,
+      max_concurrent_samples=1,
+      sample_ids=None,
+      metadata={
+        'step': step,
+        'configuration': self.configuration.id,
+        'arm': 'promptfoo',
+        'repetition': 1,
+        'judge': self.JUDGE,
+      },
+    )
+    self.assertEqual(self._scored_metrics(), self.ERB_METRICS)
+    records = Manifest(self.manifest).records()
+    self.assertEqual(
+      [(record.step, record.status) for record in records], [(step, StepStatus.STARTED), (step, StepStatus.COMPLETED)]
+    )
+    self.assertEqual(
+      records[-1].details,
+      {
+        'source_run_id': str(self.source_run),
+        'promptfoo_version': PROMPTFOO_VERSION,
+        'judge': self.JUDGE,
+        'configuration': self.configuration.id,
+        'metrics': self.ERB_METRICS,
+        'run_status': 'COMPLETED',
+        'failed_units': {self.METRIC: {'invalid_output': 1}},
+        'unresolved': [],
+      },
+    )
+
+  def test_wixqa_recall_reads_the_orbitals_claims(self) -> None:
+    self._finishing(EvaluationStatus.COMPLETED)
+    self.configuration = SimpleNamespace(id='wixqa/react/gpt', benchmark='wixqa')
+
+    status, output = self._promptfoo()
+
+    self.assertEqual(status, 0, output)
+    self.assertEqual(
+      self._scored_metrics(),
+      ['promptfoo_context_relevance', 'promptfoo_context_recall_orbitals_claims', 'promptfoo_factuality'],
+    )
+
+  def test_a_tau2_run_is_refused_before_scoring(self) -> None:
+    self.configuration = SimpleNamespace(id='tau2/llm-agent/gpt/trial-1', benchmark='tau2')
+
+    status, output = self._promptfoo()
+
+    self.assertEqual(status, 1)
+    self.assertIn('promptfoo: failed: ValueError: promptfoo grades no plan against a reference plan', output)
+    self.build_service.assert_not_called()
+    [record] = Manifest(self.manifest).records()
+    self.assertEqual((record.step, record.status), (f'promptfoo:{self.source_run}', StepStatus.FAILED))
+
+  def test_selected_metrics_name_the_step(self) -> None:
+    self._finishing(EvaluationStatus.COMPLETED)
+
+    status, output = self._promptfoo('--metrics', 'answer', 'relevance')
+
+    self.assertEqual(status, 0, output)
+    self.assertEqual(self._scored_metrics(), ['promptfoo_context_relevance', 'promptfoo_factuality'])
+    [step] = Manifest(self.manifest).latest()
+    self.assertEqual(step, f'promptfoo:{self.source_run}:relevance+answer')
+
+  def test_unresolved_samples_fail_the_step_until_a_retry_resolves_them(self) -> None:
+    self._finishing(EvaluationStatus.COMPLETED)
+    self._computation(MetricComputationStatus.FAILED, 'provider')
+    self.unresolved = [uuid4()]
+
+    status, output = self._promptfoo()
+
+    self.assertEqual(status, 1)
+    self.assertIn(f'score them again with --retry {self.run_id}', output)
+    first = self.run_id
+    self.run_id, self.unresolved, self.computations = uuid4(), [], []
+    self._finishing(EvaluationStatus.COMPLETED)
+
+    status, output = self._promptfoo('--retry', str(first))
+
+    self.assertEqual(status, 0, output)
+    self.retry_samples.assert_awaited_once_with(
+      self.db_manager, first, self.source_run, self.ERB_METRICS, judge=self.JUDGE
+    )
+    record = Manifest(self.manifest).latest()[f'promptfoo:{self.source_run}']
+    self.assertEqual((record.status, record.run_ids), (StepStatus.COMPLETED, (first, self.run_id)))
+
+  def test_a_worker_that_does_not_start_fails_the_step(self) -> None:
+    @asynccontextmanager
+    async def failing_judge(config: Any, settings: Any, verdict_store: Path | None = None) -> AsyncIterator[object]:
+      raise ValueError('Node.js did not start (node): not found.')
+      yield
+
+    status, output = self._command(patches=[patch('cli.open_promptfoo_judge', failing_judge)])
+
+    self.assertEqual(status, 1)
+    self.assertIn('promptfoo: failed: ValueError: Node.js did not start (node): not found.', output)
+    [record] = Manifest(self.manifest).records()
+    self.assertEqual(record.status, StepStatus.FAILED)
+
+  def test_without_a_judge_key_nothing_runs(self) -> None:
+    self.environment = {}
+
+    with redirect_stderr(io.StringIO()):
+      status, _ = self._promptfoo()
 
     self.assertEqual(status, 2)
     self.db_manager.health_check.assert_not_awaited()

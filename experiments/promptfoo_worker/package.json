@@ -1,0 +1,14 @@
+{
+  "name": "syllo-eval-promptfoo-worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Runs promptfoo's checks for the promptfoo baseline of the paper experiments (promptfoo_baseline.py).",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.22.0"
+  },
+  "dependencies": {
+    "promptfoo": "0.126.0"
+  }
+}

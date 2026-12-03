@@ -30,7 +30,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel
 
 from syllo_eval.evaluation.judge import LlmJudgeResponse, judge_metadata
-from syllo_eval.evaluation.judge.failures import judge_failure_result, mismatch_kind
+from syllo_eval.evaluation.judge.failures import judge_failure_result
 from syllo_eval.evaluation.metric_support.agent_outputs import display_text, extract_final_answer
 from syllo_eval.evaluation.metric_support.retrieved_context import RetrievedItem
 from syllo_eval.evaluation.metrics.contracts import EvaluationMetric, MetricComputationResult
@@ -45,7 +45,7 @@ from syllo_eval.model import GroundTruth, MetricComputationStatus, Span
 from syllo_eval.settings import GeminiJudgeSettings
 
 from ablation_metrics import SEARCH_SPAN_TYPE, GoldClaimsContextualRecall
-from baseline_judge import NO_SYLLO_EVAL_JUDGE, BaselineJudge, node_text, recorded_judge_calls
+from baseline_judge import NO_SYLLO_EVAL_JUDGE, BaselineJudge, misaligned_result, node_text, recorded_judge_calls
 from config import JudgeConfig
 from judge import build_chat_model
 
@@ -152,7 +152,7 @@ class DeepEvalContextualPrecision(ContextualPrecisionDocumentJudgeMetric):
             f'DeepEval returned {len(metric.verdicts)} contextual precision verdicts for {len(items)} ranked '
             f'{self.variant}s.'
           )
-          return _misaligned_result(
+          return misaligned_result(
             self.name, message, calls, self._output_token_limit, variant=self.variant, retrieval_kind=self.variant
           )
         judgments.extend(
@@ -201,7 +201,7 @@ class DeepEvalGoldClaimsContextualRecall(GoldClaimsContextualRecall):
         return judge_failure_result(error, [*prior_responses, *calls], max_output_tokens=self._output_token_limit)
     if len(metric.verdicts) != len(claims):
       message = f'DeepEval returned {len(metric.verdicts)} contextual recall verdicts for {len(claims)} statements.'
-      return _misaligned_result(
+      return misaligned_result(
         self.name,
         message,
         [*prior_responses, *calls],
@@ -255,25 +255,6 @@ class DeepEvalAnswerCorrectness(AnswerCorrectnessJudgeMetric):
       except (DataMappingError, ExternalServiceError) as error:
         return judge_failure_result(error, calls, max_output_tokens=self._output_token_limit)
     return MetricComputationResult(score=metric.score, reasoning=metric.reason, metadata=judge_metadata(calls))
-
-
-def _misaligned_result(
-  metric_name: str,
-  message: str,
-  responses: Sequence[LlmJudgeResponse],
-  output_token_limit: int,
-  **metadata: Any,
-) -> MetricComputationResult:
-  """A unit whose verdicts, from its last call, do not match its items: misaligned, or truncated at the output limit."""
-  response = responses[-1]
-  return MetricComputationResult(
-    score=None,
-    status=MetricComputationStatus.FAILED,
-    reasoning=f'Failed to compute {metric_name}: {message}',
-    metadata={**metadata, 'failure': mismatch_kind(response, output_token_limit).value, **judge_metadata(responses)},
-    error_message=message,
-    raw_output=response.output.model_dump(mode='json'),
-  )
 
 
 def deepeval_metrics(judge: DeepEvalJudge, *, output_token_limit: int) -> dict[str, EvaluationMetric]:
