@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -36,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 from pydantic_settings import SettingsConfigDict
 
 from syllo_eval.evaluation.judge import LlmJudgeResponse, judge_metadata
+from syllo_eval.evaluation.judge.base import aggregate_usage
 from syllo_eval.evaluation.judge.batch import judge_batch
 from syllo_eval.evaluation.metric_support.agent_outputs import display_text, extract_final_answer
 from syllo_eval.evaluation.metric_support.retrieved_context import RetrievedItem
@@ -72,6 +74,7 @@ _LINE_LIMIT = 256 * 1024 * 1024
 _START_SECONDS = 120
 _STOP_SECONDS = 10
 _ROLES: dict[str, type[BaseMessage]] = {'system': SystemMessage, 'user': HumanMessage, 'assistant': AIMessage}
+_NUMBERED = re.compile(r'\W*(\d+)[.)](?!\d)')
 
 
 class PromptfooWorkerSettings(EnvSettings):
@@ -84,6 +87,10 @@ class PromptfooWorkerSettings(EnvSettings):
 
 class PromptfooWorkerError(RuntimeError):
   """The worker stopped, or a check failed in promptfoo, which happens only on input that promptfoo refuses."""
+
+  def __init__(self, message: str, *, usage: dict[str, int] | None = None):
+    super().__init__(message)
+    self.usage = usage
 
 
 def worker_environment() -> dict[str, str]:
@@ -168,6 +175,9 @@ class PromptfooWorker:
           raise PromptfooWorkerError(f'promptfoo refused a {assertion["type"]} check: {message["error"]}')
         else:
           raise PromptfooWorkerError(message['error'])
+    except PromptfooWorkerError as stopped:
+      usage = aggregate_usage([response.usage for response in responses])
+      raise PromptfooWorkerError(str(stopped), usage=usage) from stopped
     finally:
       del self._inboxes[check_id]
       if call is not None and self._exited is None:
@@ -490,8 +500,11 @@ class PromptfooGoldClaimsContextRecall(GoldClaimsContextualRecall):
       for line in response.output.text.split('\n')
       if '[attributed]' in line.lower() or '[not attributed]' in line.lower()
     ]
-    if len(attributions) != len(claims) or len(lines) != len(claims):
+    numbers = [int(match[1]) if (match := _NUMBERED.match(line)) else rank for rank, line in enumerate(lines, 1)]
+    if len(attributions) != len(claims) or numbers != list(range(1, len(claims) + 1)):
       message = f'promptfoo returned {len(attributions)} context recall classifications for {len(claims)} statements.'
+      if len(attributions) == len(numbers) == len(claims):
+        message = f'promptfoo numbered its context recall classifications {numbers}, for {len(claims)} statements.'
       return misaligned_result(
         self.name,
         message,

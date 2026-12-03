@@ -389,6 +389,23 @@ class PromptfooContextRecallTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(result.error_message, 'promptfoo returned 1 context recall classifications for 2 statements.')
     self.assertEqual(result.raw_output['text'], RECALL_LINES[0])
 
+  async def test_a_numbered_classification_must_be_the_claim_at_its_position(self) -> None:
+    target, truths = search_span('s1', ['d1'], stage='retrieved'), ground_truths(claims_truth(*CLAIMS))
+    repeated, unnumbered = [
+      await self.metric(FakeChatModel(text), FakeWorker(recall_grading)).compute(target, truths)
+      for text in (
+        f'{RECALL_LINES[0]}\n{RECALL_LINES[0]}',
+        '**Classification:** [Attributed]\n**Classification:** [Not Attributed]',
+      )
+    ]
+
+    assert repeated.metadata is not None
+    self.assertEqual((repeated.status, repeated.metadata['failure']), (MetricComputationStatus.FAILED, 'misaligned'))
+    self.assertEqual(
+      repeated.error_message, 'promptfoo numbered its context recall classifications [1, 1], for 2 statements.'
+    )
+    self.assertEqual((unnumbered.status, unnumbered.score), (MetricComputationStatus.COMPLETED, 0.5))
+
   async def test_a_claim_on_several_lines_is_refused_rather_than_split(self) -> None:
     claims = (Claim('c1', 'Dana approved the budget.\nIn May.'),)
 
@@ -643,12 +660,13 @@ class PromptfooWorkerTest(unittest.IsolatedAsyncioTestCase):
         await worker._process.wait()
         return reply('Too late.')
 
-      for _ in range(2):
-        # The check whose judge call outlived the worker, then a later one.
-        with self.assertRaisesRegex(PromptfooWorkerError, 'exited with code'):
+      for usage in (USAGE, None):
+        # The check whose judge call outlived the worker, with that call's usage, then a later one.
+        with self.assertRaisesRegex(PromptfooWorkerError, 'exited with code') as raised:
           await worker.check(
             judge, assertion={'type': 'context-relevance'}, variables={'query': 'q', 'context': ['A.']}, prompt='q'
           )
+        self.assertEqual(raised.exception.usage, usage)
 
   async def test_the_metrics_score_through_the_real_worker(self) -> None:
     def chat_reply(prompt: str) -> str:

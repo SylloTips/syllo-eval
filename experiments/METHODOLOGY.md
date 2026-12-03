@@ -482,7 +482,9 @@ and result metadata stay those of the compared metric.
     of the answer as `[Attributed]` or `[Not Attributed]`, and promptfoo reads the lines that hold one of these labels.
   - The classifications are matched to the claims by position, and Contextual Recall scores them. A unit fails as
     misaligned unless it gets exactly one classification per claim, or as truncated when the count is wrong and the
-    output reached the judge's output limit. A claim that spans lines is refused rather than split, as in the DeepEval
+    output reached the judge's output limit. A classification line that starts with a number must carry its
+    position's number, so a repeated or skipped claim fails as misaligned too; the judge does not always number its
+    lines, and unnumbered ones are matched by position only. A claim that spans lines is refused rather than split, as in the DeepEval
     arm.
   - It runs over the ERB gold claims and over the WixQA Orbitals claims, as the main pass does.
 - **Answers:** `factuality`, compared with Answer Correctness, with the question, the answer, and the expected answer
