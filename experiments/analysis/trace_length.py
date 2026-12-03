@@ -105,9 +105,12 @@ async def _plan_rows(
   parts = terciles(cohort)
   groups: defaultdict[tuple[str, str, int], list[plans.Trajectory]] = defaultdict(list)
   for run, scored in found:
+    if outside := [trace for trace, _ in scored if trace not in parts]:
+      raise ValueError(
+        f'{run.arm} scores {len(outside)} τ²-bench trajectories outside the main and WT runs, such as {outside[0]}'
+      )
     for trace, trajectory in scored:
-      if trace in parts:
-        groups[(parts[trace], run.arm, run.repetition)].append(trajectory)
+      groups[(parts[trace], run.arm, run.repetition)].append(trajectory)
   selected = sorted({(run.arm, run.repetition) for run, _ in found}, key=lambda key: (ARMS.index(key[0]), key[1]))
   rows = []
   for part in PARTS:
@@ -136,16 +139,18 @@ async def trace_length(
   rewards_dir: Path,
 ) -> list[dict[str, Any]]:
   wt = judge_runs(await finished_runs(db_manager), configurations, ('wt',))
-  erb = await trace_lengths(
-    db_manager, [run for run in wt if run.configuration.benchmark == 'erb'], AnswerCorrectnessWT.metric_name
-  )
-  tau2 = await trace_lengths(
-    db_manager, [run for run in wt if run.configuration.benchmark == 'tau2'], PlanCorrectnessWT.metric_name
-  )
-  return [
-    *await _answer_rows(db_manager, configurations, arms, annotations_dir, erb),
-    *await _plan_rows(db_manager, configurations, arms, rewards_dir, tau2),
-  ]
+  rows = []
+  if set(arms) & set(answers.ARMS):
+    erb = await trace_lengths(
+      db_manager, [run for run in wt if run.configuration.benchmark == 'erb'], AnswerCorrectnessWT.metric_name
+    )
+    rows += await _answer_rows(db_manager, configurations, arms, annotations_dir, erb)
+  if set(arms) & set(plans.ARMS):
+    tau2 = await trace_lengths(
+      db_manager, [run for run in wt if run.configuration.benchmark == 'tau2'], PlanCorrectnessWT.metric_name
+    )
+    rows += await _plan_rows(db_manager, configurations, arms, rewards_dir, tau2)
+  return rows
 
 
 def table(rows: Sequence[Mapping[str, Any]]) -> list[str]:

@@ -1,6 +1,8 @@
 import unittest
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -20,7 +22,7 @@ import tempfile
 from pathlib import Path
 
 from agentevals_baseline import AgentEvalsTrajectoryAccuracy
-from analysis import attribution, plans
+from analysis import attribution, plans, trace_length
 from analysis.known_order import order_rows
 from analysis.power import RESAMPLES, SEED, bootstrap_p_value, holm, power_rows
 from analysis.rankings import ranking_rows
@@ -556,3 +558,23 @@ class PlansTest(unittest.TestCase):
       path = Path(directory) / 'rewards.jsonl'
       path.write_text('\n'.join(json.dumps(line) for line in lines))
       self.assertEqual(plans.read_rewards(path), {sample: (True, False)})
+
+
+class TraceLengthTest(unittest.IsolatedAsyncioTestCase):
+  async def test_reads_only_the_benchmarks_the_selected_arms_score(self) -> None:
+    for arms, expected in ((('agentevals',), (0, 1)), (('deepeval',), (1, 0))):
+      with (
+        mock.patch.object(trace_length, 'finished_runs', mock.AsyncMock(return_value=[])),
+        mock.patch.object(trace_length, '_answer_rows', mock.AsyncMock(return_value=[])) as answer_rows,
+        mock.patch.object(trace_length, '_plan_rows', mock.AsyncMock(return_value=[])) as plan_rows,
+      ):
+        await trace_length.trace_length(mock.Mock(), [], arms, Path('missing'), Path('missing'))
+      self.assertEqual((answer_rows.await_count, plan_rows.await_count), expected)
+
+  async def test_a_score_outside_the_main_and_wt_trajectories_stops_the_analysis(self) -> None:
+    found = [(SimpleNamespace(arm='openevals', repetition=1), [('other', plans.Trajectory(1.0, 1.0, True, True))])]
+    with (
+      mock.patch.object(plans, 'trajectories', mock.AsyncMock(return_value=(found, {'a', 'b', 'c'}))),
+      self.assertRaisesRegex(ValueError, 'openevals scores 1 τ²-bench trajectories outside'),
+    ):
+      await trace_length._plan_rows(mock.Mock(), [], ('openevals',), Path('x'), {'a': 1, 'b': 2, 'c': 3})
