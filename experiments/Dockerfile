@@ -20,5 +20,11 @@ COPY experiments/pyproject.toml experiments/poetry.lock experiments/README.md ./
 WORKDIR /app/experiments
 RUN poetry install --only main,migrations --no-root
 COPY --from=promptfoo /worker/node_modules ./promptfoo_worker/node_modules
+# The Strands Evals baseline's worker runs in an environment of its own, as scripts/setup-strands.sh creates it.
+COPY experiments/strands_runtime/requirements.txt ./strands_runtime/
+RUN python -m venv .venv-strands \
+  && .venv-strands/bin/python -m pip install --no-cache-dir --disable-pip-version-check \
+    --requirement strands_runtime/requirements.txt \
+  && .venv-strands/bin/python -m pip check --disable-pip-version-check
 COPY experiments ./
 RUN poetry install --only-root

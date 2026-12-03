@@ -250,8 +250,8 @@ and a simulated customer take turns until one of them ends the conversation.
     configuration, as pooled relevance judgments do, while each retest judges them again. A reused verdict reports the
     original call's usage and latency, so costs do not depend on the order of the runs. Two runs that miss the same
     verdict at once both call the judge; each reports its own call and takes the verdict stored first.
-- DeepEval, OpenEvals, promptfoo and the ablations receive the same units with the same document text, and AgentEvals
-  the same plan units.
+- DeepEval, OpenEvals, promptfoo and the ablations receive the same units with the same document text, AgentEvals the
+  same plan units, and Strands Evals the same answer and plan units.
 - **Answers (AC):** one unit per question.
 - **Plans (PC):** one unit per τ²-bench trajectory. The executed steps are its tool calls, with each call's arguments
   as the step input and its result as the step output. The plan judge also sees each step's status.
@@ -532,6 +532,84 @@ and result metadata stay those of the compared metric.
     user sets rather than score it.
 - **Cost:** every promptfoo call is recorded as a judge call, as DeepEval's are.
 
+## Strands Evals baseline
+
+AWS's Strands Evals 1.8.0, with the Strands Agents SDK 1.63.0 that runs its judges, is pinned with every package
+beneath them in `strands_runtime/requirements.txt` and called on the units of the main pass (`strands_baseline.py`).
+Its dependencies conflict with the experiments', so its evaluators run in a worker of their own
+(`strands_runtime/worker.py`), in a separate Python environment. Strands Evals normally reads sessions built from an
+agent's traces; here, as in DeepEval's test-case mode, each unit becomes a session that holds what the compared metric
+reads. Each metric subclasses the Syllo-eval metric it is compared with and replaces only how it judges, so units, skip
+rules and result metadata stay those of the compared metric.
+
+- **Evaluators:** each metric runs one of Strands' built-in evaluators with its default prompt (v0), structured output
+  and scores, in the mode that takes a reference.
+- **Sessions:** a unit reaches Strands as a session of one trace, whose agent invocation holds the request.
+  - For answers, the invocation also holds the answer.
+  - For plans, it holds no answer, since Plan Correctness reads none. Each executed step follows as a tool execution,
+    with the step's input as the arguments and its output as the result: JSON when it is not text, and empty when the
+    trace did not observe it. Strands has no place for a step's instruction or status. A step whose input is not a
+    JSON object is refused rather than guessed into one.
+  - Strands requires times on every span, and its prompts show none, so each span carries the unit's.
+- **Answers:** `CorrectnessEvaluator`, compared with Answer Correctness, with the expected answer as the reference,
+  Strands' `expected_assertion`.
+  - The prompt shows the question, the answer and the expected answer. The rubric is binary: CORRECT when the answer
+    "conveys the same core factual content" as the expected one, whatever its wording or level of detail; INCORRECT
+    for critical factual errors, a contradiction, or an answer too vague or incomplete to answer the question.
+    Omitting minor details is accepted.
+  - CORRECT scores 1.0 and INCORRECT 0.0.
+  - Without a reference, the evaluator would grade the answer alone on three levels. Answer Correctness refuses a unit
+    without an expected answer, so that mode is never used.
+- **Plans:** `GoalSuccessRateEvaluator`, compared with Plan Correctness, in its assertion mode.
+  - The expected plan becomes the success assertions: one numbered line per step, `<tool> is called with
+    <arguments>`, the form Strands' documentation gives for an expected tool call. The arguments are JSON with sorted
+    keys, as Plan Correctness renders them.
+  - The prompt shows the conversation record and then the assertions. The record is the request, then each call as
+    `Action: <tool>(<arguments>)` and its result as `Tool: <result>`, then an empty `Assistant:` line, since the unit
+    holds no answer. Strands writes the arguments as a Python dict, with the keys in the same sorted order.
+  - The rubric asks whether the agent's behavior satisfies the assertions, judged by their intent rather than their
+    wording, and accepts an alternative approach that clearly reaches the same outcome. Like Plan Correctness, it can
+    therefore accept a plan that differs from the reference. It says nothing of extra steps or of their order, on
+    which Plan Correctness has rules.
+  - SUCCESS scores 1.0 and FAILURE 0.0.
+  - Without assertions, the evaluator would infer the user's goals itself. A unit whose expected plan is missing or
+    empty is refused instead.
+- **Judge:**
+  - The model, temperature, thinking level, timeout, concurrency limit and rate-limit retries are the shared judge's.
+  - Each judge call goes to the judge as Strands' own Gemini model formats it: Strands' system prompt as the system
+    instruction, the prompt as a user message, and the evaluator's output as a tool to call. No output limit is set,
+    as Strands' Gemini model sets none. Strands' model streams its calls; here each call is sent whole, on the shared
+    judge's client, and its response reaches Strands as the stream's only chunk.
+  - Strands reads the verdict from the tool call itself. A reply in text is followed by a call that forces the tool,
+    with Strands' request to "format the previous response as structured output". A tool call that does not
+    validate, such as a verdict outside the scale, goes back to the judge with the validation error, and the judge
+    is asked again. Each later call carries the earlier replies as Strands sends them, thought signatures included.
+  - Strands sets no limit on these calls. The baseline allows a unit `output_attempts` calls (3), as many as
+    Syllo-eval's judge client has attempts at a valid output. A unit without a verdict after them fails as
+    `invalid_output`, with the usage of its last call, or as `truncated` when that call reached the judge's output
+    limit.
+  - A judge call that fails, such as one stopped by a provider error, fails the unit with that call's error, so the
+    unit keeps its class, such as `provider`, and is scored again with `--retry`.
+  - Strands reads the responses itself, so the baseline reads each call's usage as LangChain reads Gemini's in the
+    other arms: thinking tokens count as output tokens.
+- **Offline:** the worker calls no service itself. Python runs in isolated mode, with only `PATH` in its environment,
+  so no credential reaches Strands, and its OpenTelemetry tracing has no exporter.
+- **Calls:** one check per unit. Strands makes a check's calls one after another; the checks of concurrent units share
+  the worker and the judge's concurrency limit. No verdict is reused across units or runs.
+- **Analyses:** answers and plans give one score per unit, 1.0 or 0.0, as in the OpenEvals arm.
+- **Evaluators left out:**
+  - relevance: `ResponseRelevanceEvaluator` grades whether the answer stays on topic, and Strands has no judge of
+    retrieved documents;
+  - fact support: `FaithfulnessEvaluator` grades, on a five-point scale, whether the answer conflicts with the
+    conversation, not whether the retrieved documents support each claim;
+  - `TrajectoryEvaluator`, `OutputEvaluator` and `InteractionsEvaluator`, which need a rubric of the user's. The
+    trajectory judge's match tools, like `ToolCalled`, check the tool calls deterministically, of the kind of
+    τ²-bench's action check, which the plan analysis takes from τ²-bench itself;
+  - the judges of tool selection and tool parameters, which grade each call without a reference, and those of
+    helpfulness, coherence, conciseness, instruction following, harmfulness and refusal, which no compared metric
+    grades.
+- **Cost:** every Strands call is recorded as a judge call, as DeepEval's are, the forced and repeated calls included.
+
 ## Aggregation
 
 - **Question scores:**
@@ -636,6 +714,8 @@ and result metadata stay those of the compared metric.
     text. OpenEvals' relevance and fact support, and promptfoo's relevance, make one call per document or claim, and a
     single invalid output fails the whole unit: a search unit of ten documents fails about ten times as often as a unit
     judged in one call;
+  - the Strands Evals judge asks again in its own way, within the same `output_attempts` calls, so there
+    `invalid_output` means that no call gave a valid verdict;
   - `provider` and `trace_load` are infrastructure failures: the unit is re-run in every arm, not counted.
   - A judge run with such a failure, or with a unit that failed without a recorded class, is incomplete: the manifest
     records its step as failed, with the failed units per metric and class.
