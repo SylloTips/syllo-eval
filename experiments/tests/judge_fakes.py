@@ -1,4 +1,4 @@
-git """A scripted chat model in place of the shared judge's, for the judges of the baseline frameworks."""
+"""A scripted chat model in place of the shared judge's, for the judges of the baseline frameworks."""
 
 import asyncio
 from collections.abc import Callable
