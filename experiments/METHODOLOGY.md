@@ -501,7 +501,8 @@ only how it judges, so units, skip rules and result metadata stay those of the c
 
 ## RQ2 references
 
-- AC is ranked against human grades on the annotated questions, CP against NDCG@10, and CR against set recall.
+- AC is ranked against human grades on the annotated questions, CP against gold-label CP and NDCG@10, and CR against
+  set recall. Gold-label CP is CP's formula with the gold documents as the relevant ones, on NDCG@10's questions.
 - **Kendall τ-b** compares the rankings of the six configurations: ReAct, smolagents and the deep agent, each with
   both models.
 - **Discriminative power:**
@@ -510,7 +511,7 @@ only how it judges, so units, skip rules and result metadata stay those of the c
     centered on their mean, are resampled, and p is the share of resampled means at least as far from 0 as the
     observed one, counting the observed one. Holm's correction runs over the metric's 15 p-values together, at
     p < 0.05.
-  - It is also computed for the human grades, R and NDCG@10, and for AC on the annotated questions.
+  - It is also computed for the human grades, R, gold-label CP and NDCG@10, and for AC on the annotated questions.
 - **Known order:** ReAct/GPT on ERB with f = 0 ≻ 0.25 ≻ 0.5, checked with R and NDCG@10.
 
 ## RQ3 constructions

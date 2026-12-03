@@ -12,8 +12,8 @@ from analysis.scores import run_scores, summary, with_r_on_cr
 from config import Configuration
 
 ARMS = ('main', 'sc', 'deepeval')
-METRICS = ('AC', 'CP', 'CR', 'R', 'R on CR', 'NDCG@10')
-REFERENCES = {'CP': ('NDCG@10',), 'CR': ('R', 'R on CR')}
+METRICS = ('AC', 'CP', 'Gold CP', 'CR', 'R', 'R on CR', 'NDCG@10')
+REFERENCES = {'CP': ('Gold CP', 'NDCG@10'), 'CR': ('R', 'R on CR')}
 
 
 def kendall_tau_b(x: Sequence[float], y: Sequence[float]) -> float | None:
