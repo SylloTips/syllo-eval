@@ -25,7 +25,7 @@ from syllo_eval.model import (
   Span,
 )
 
-_REPORT_VERSION = '3.1'
+_REPORT_VERSION = '3.2'
 _TOKEN_USAGE_KEYS = ('input_tokens', 'output_tokens', 'total_tokens', 'cached_input_tokens')
 _FAILURE_PHASES = ('agent_call', 'trace_fetch', 'metric_compute', 'unknown')
 _FAILURE_PHASE_SET = set(_FAILURE_PHASES)
@@ -129,12 +129,21 @@ class EvaluationReportScoreStats(BaseModel):
   max: float | None
 
 
+class EvaluationReportPooledRatio(BaseModel):
+  """The summed numerators over the summed denominators of computations whose score is a ratio of counts."""
+
+  numerator: int | float
+  denominator: int | float
+  value: float
+
+
 class EvaluationReportMetric(BaseModel):
   name: str
   description: str | None
   ground_truth_keys: list[str]
   coverage: EvaluationReportMetricCoverage
   scores: EvaluationReportScoreStats
+  pooled_ratio: EvaluationReportPooledRatio | None = None
 
 
 class EvaluationReportSampleFailureItem(BaseModel):
@@ -385,11 +394,12 @@ def _build_metric_report(
 ) -> EvaluationReportMetric:
   metric_computations = [computation for computation in computations if computation.metric == metric_name]
   counts = _status_counts(metric_computations)
-  completed_sample_ids = {
-    computation.evaluation_run_sample_id
+  scored = [
+    computation
     for computation in metric_computations
     if computation.status == MetricComputationStatus.COMPLETED and computation.score is not None
-  }
+  ]
+  completed_sample_ids = {computation.evaluation_run_sample_id for computation in scored}
 
   return EvaluationReportMetric(
     name=metric_name,
@@ -404,14 +414,37 @@ def _build_metric_report(
       coverage_rate=_rate(len(completed_sample_ids), expected_samples),
       skipped_reasons=_skipped_reasons(metric_computations),
     ),
-    scores=_score_stats(
-      [
-        computation.score
-        for computation in metric_computations
-        if computation.status == MetricComputationStatus.COMPLETED and computation.score is not None
-      ]
-    ),
+    scores=_score_stats([computation.score for computation in scored if computation.score is not None]),
+    pooled_ratio=_pooled_ratio(scored),
   )
+
+
+def _pooled_ratio(computations: Sequence[MetricComputation]) -> EvaluationReportPooledRatio | None:
+  """Pool the scored computations that record their score as ``metadata.score_ratio`` (numerator over denominator).
+
+  Pooling weighs each computation by its denominator: for example, the supported claims of all answers over all their
+  claims, rather than the mean of each answer's share. A metric is pooled only when every scored computation records a
+  valid ratio.
+  """
+  ratios = [_score_ratio(computation) for computation in computations]
+  if not ratios or any(ratio is None for ratio in ratios):
+    return None
+  numerator = sum(ratio[0] for ratio in ratios if ratio is not None)
+  denominator = sum(ratio[1] for ratio in ratios if ratio is not None)
+  return EvaluationReportPooledRatio(numerator=numerator, denominator=denominator, value=numerator / denominator)
+
+
+def _score_ratio(computation: MetricComputation) -> tuple[int | float, int | float] | None:
+  ratio = (computation.metadata or {}).get('score_ratio')
+  if not isinstance(ratio, Mapping):
+    return None
+  numerator, denominator = ratio.get('numerator'), ratio.get('denominator')
+  # bool is an int subclass, but True is not a count.
+  if isinstance(numerator, bool) or isinstance(denominator, bool):
+    return None
+  if not isinstance(numerator, int | float) or not isinstance(denominator, int | float) or denominator <= 0:
+    return None
+  return numerator, denominator
 
 
 def _build_failures(
