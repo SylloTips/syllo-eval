@@ -160,7 +160,7 @@ class EvaluationReportCompositionTest(unittest.TestCase):
       generated_at=generated_at,
     )
 
-    self.assertEqual(report.report_version, '3.1')
+    self.assertEqual(report.report_version, '3.2')
     self.assertEqual(report.generated_at, generated_at)
     self.assertEqual(report.run.samples_processed, 3)
     self.assertEqual(report.run.duration_seconds, 300.0)
@@ -466,6 +466,98 @@ class EvaluationReportCompositionTest(unittest.TestCase):
     self.assertEqual(stats.median, 0.9)
     self.assertEqual(stats.p75, 0.9)
     self.assertEqual(stats.max, 0.9)
+
+  def _report_for(self, computations: list[MetricComputation]):
+    generated_at = datetime(2026, 5, 22, 12, 0, tzinfo=timezone.utc)
+    run = EvaluationRun(
+      id=uuid4(),
+      agent_id=uuid4(),
+      dataset_id=uuid4(),
+      status=EvaluationStatus.COMPLETED,
+      start_time=generated_at,
+      end_time=generated_at,
+    )
+    samples = [
+      EvaluationRunSample(
+        id=computation.evaluation_run_sample_id,
+        evaluation_run_id=run.id,
+        sample_id=uuid4(),
+        status=EvaluationSampleStatus.COMPLETED,
+      )
+      for computation in computations
+    ]
+    return _compose_report(
+      run=run,
+      agent=Agent(id=run.agent_id, name='demo-agent', version_tag='v-test'),
+      dataset=Dataset(id=run.dataset_id, name='dataset'),
+      total_samples=len(samples),
+      run_samples=samples,
+      computations=computations,
+      metrics=[Metric(name='ratio_metric', description=None)],
+      generated_at=generated_at,
+    )
+
+  @staticmethod
+  def _computation(
+    score: float | None,
+    metadata: dict[str, Any] | None,
+    status: MetricComputationStatus = MetricComputationStatus.COMPLETED,
+  ) -> MetricComputation:
+    return MetricComputation(
+      id=uuid4(),
+      evaluation_run_sample_id=uuid4(),
+      metric='ratio_metric',
+      targeting_mode=MetricTargetingMode.SINGLE,
+      target_span_type='agent_root',
+      span_ids=['root'],
+      score=score,
+      status=status,
+      metadata=metadata,
+    )
+
+  def test_pooled_ratio_weighs_each_scored_computation_by_its_denominator(self) -> None:
+    computations = [
+      self._computation(1.0, {'score_ratio': {'numerator': 1, 'denominator': 1}}),
+      self._computation(1 / 3, {'score_ratio': {'numerator': 1, 'denominator': 3}}),
+      self._computation(0.0, {'score_ratio': {'numerator': 0, 'denominator': 4}}),
+      # Neither a skip nor a failure has a score, so neither enters the mean or the pooled ratio.
+      self._computation(None, {'counts': {'claims': 0}}, MetricComputationStatus.SKIPPED),
+      self._computation(None, {'score_ratio': {'numerator': 5, 'denominator': 5}}, MetricComputationStatus.FAILED),
+    ]
+
+    metric = self._report_for(computations).metrics[0]
+
+    self.assertAlmostEqual(metric.scores.mean or 0, (1 + 1 / 3 + 0) / 3)
+    pooled = metric.pooled_ratio
+    assert pooled is not None
+    self.assertEqual((pooled.numerator, pooled.denominator), (2, 8))
+    self.assertIsInstance(pooled.numerator, int)
+    self.assertEqual(pooled.value, 0.25)
+    self.assertEqual(
+      self._report_for(computations).model_dump(mode='json')['metrics'][0]['pooled_ratio'],
+      {'numerator': 2, 'denominator': 8, 'value': 0.25},
+    )
+
+  def test_pooled_ratio_is_null_unless_every_scored_computation_records_a_valid_ratio(self) -> None:
+    valid = self._computation(0.5, {'score_ratio': {'numerator': 1, 'denominator': 2}})
+    for invalid_metadata in (
+      None,
+      {},
+      {'score_ratio': [1, 2]},
+      {'score_ratio': {'numerator': 1}},
+      {'score_ratio': {'numerator': '1', 'denominator': 2}},
+      {'score_ratio': {'numerator': True, 'denominator': 1}},
+      {'score_ratio': {'numerator': 0, 'denominator': 0}},
+      {'score_ratio': {'numerator': 0, 'denominator': -2}},
+    ):
+      with self.subTest(metadata=invalid_metadata):
+        report = self._report_for([valid, self._computation(0.0, invalid_metadata)])
+        self.assertIsNone(report.metrics[0].pooled_ratio)
+
+    only_skipped = self._report_for([self._computation(None, None, MetricComputationStatus.SKIPPED)])
+    self.assertIsNone(only_skipped.metrics[0].pooled_ratio)
+    fractional = self._report_for([self._computation(0.5, {'score_ratio': {'numerator': 1.5, 'denominator': 3.0}})])
+    self.assertEqual(fractional.metrics[0].pooled_ratio.value if fractional.metrics[0].pooled_ratio else None, 0.5)
 
 
 if __name__ == '__main__':

@@ -45,6 +45,15 @@ EvaluationService(
   and optional JSON `parameters`; unknown fields are rejected. The plan judge sees each executed step's `status`,
   `instruction`, `input` and `output`, and each expected step's `instruction` and `parameters`; it omits unobserved
   fields, including an `unknown` status, so put tool arguments in `input` rather than in the instruction text.
+- `Answer.citations` lists the sources the answer cites, in the order its markers number them, so that `[2]` names the
+  second entry; keep the markers in `Answer.text`. An entry is the `id` of a retrieved item, or a `document_id` that
+  names every item of that document. Claim citation coverage looks each entry up in every `available` result set of the
+  same span, at any stage and of any kind, and needs the `content` of the items it finds. An empty list is an answer
+  that cites nothing, so these metrics score 0 when an adapter does not record citations.
+- Groundedness judges the answer's claims against every item of every `available` result set of the same span, at any
+  stage and of any kind, so record the `content` of each item. It skips a span without result sets, or with one that is
+  `unavailable` or `not_attempted`, because an unsupported claim could rest on what the trace does not show. An
+  `available` set with no items is an observed empty context, which grounds no claim.
 - LLM usage is optional (missing is not zero) and is counted once per trace/call identity, separately from judge usage.
 
 ## Request-ID lookup

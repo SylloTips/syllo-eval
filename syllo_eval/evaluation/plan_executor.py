@@ -4,19 +4,16 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterable
-from contextvars import ContextVar
 from typing import Any
 from uuid import UUID, uuid4
 
 from syllo_eval.evaluation.metric_planner import MetricPlanItem
-from syllo_eval.evaluation.metrics.contracts import MetricComputationResult
+from syllo_eval.evaluation.metrics.contracts import MetricComputationResult, sample_cache
 from syllo_eval.infrastructure.database import DatabaseManager
 from syllo_eval.infrastructure.unit_of_work import UnitOfWork
 from syllo_eval.model import MetricComputation, MetricComputationStatus
 
 logger = logging.getLogger(__name__)
-
-sample_cache: ContextVar[dict[Any, Any]] = ContextVar('sample_cache')
 
 
 class PlanExecutor:

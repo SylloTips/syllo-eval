@@ -1,10 +1,15 @@
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from typing import Any, ClassVar
 
 from pydantic import BaseModel
 
 from syllo_eval.model import GroundTruth, MetricComputationStatus, MetricTargetingMode, Span
+
+# State that the metric computations of one sample share: the plan executor sets an empty dict for each sample, and
+# cancels and awaits any unfinished future left in it when the sample's metrics end.
+sample_cache: ContextVar[dict[Any, Any]] = ContextVar('sample_cache')
 
 
 class MetricComputationResult(BaseModel):

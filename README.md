@@ -342,6 +342,10 @@ asyncio.run(main())
 | `contextual_recall_document_judge`, `contextual_recall_snippet_judge` | How much of the expected answer the context supports | LLM judge, `ground_truth_output` |
 | `contextual_recall_document_claim_extractor`, `contextual_recall_snippet_claim_extractor` | Contextual recall over extracted claims | LLM judge, Orbitals, `ground_truth_output` |
 | `contextual_recall_document_stored_claims`, `contextual_recall_snippet_stored_claims` | Contextual recall over the sample's stored claims, without decomposing the answer | LLM judge, `claims` |
+| `groundedness_claim_level_judge`, `groundedness_question_level_judge` | Share of the answer's claims that the retrieved context supports (claim level); whether it supports all of them (question level) | LLM judge, retrieved context |
+| `groundedness_claim_level_claim_extractor`, `groundedness_question_level_claim_extractor` | Groundedness of the verifiable claims that Orbitals extracts | LLM judge, Orbitals, retrieved context |
+| `claim_citation_coverage_claim_level_judge`, `claim_citation_coverage_question_level_judge` | Share of the answer's claims that cite a source supporting them (claim level); whether all of them do (question level) | LLM judge, answer citations |
+| `claim_citation_coverage_claim_level_claim_extractor`, `claim_citation_coverage_question_level_claim_extractor` | Claim citation coverage over the verifiable claims that Orbitals extracts | LLM judge, Orbitals, answer citations |
 
 Retrieval metrics score the agent's final `selected` context, separately for documents and snippets. Rank-based
 metrics skip result sets the adapter didn't mark as ranked. A span with several ranked result sets holds several
@@ -349,6 +353,47 @@ independent rankings: contextual precision and nDCG@10 score each one and report
 recall and contextual recall use their union. Judge results name the input documents and claims; the ids and
 statements the judge repeats back are only counted, as `echo_mismatches`. The retrieval metrics score `agent_root` by
 default; set `EVALUATION_RETRIEVAL_SPAN_TYPES` to score other spans, such as one span per search call.
+
+Groundedness checks that the claims of the answer rest on the context the agent retrieved, whether or not they carry a
+citation, so it applies to agents that do not cite. It splits the answer into claims, with the judge or, in the
+`_claim_extractor` variants, with Orbitals, leaving out unverifiable claims. Then the judge makes one call per claim
+and decides whether the retrieved items state the claim or directly imply it. The calls of an answer share their prompt
+up to the claim, so a judge client can cache the context once. The context is every item of every available result set
+of the span, of any kind and stage, each once: an agent that searches several times often records its results at an
+earlier stage than `selected`. An observed empty context grounds no claim, so the answer scores 0 without judge calls.
+A computation is skipped when the answer makes no factual claim, when the span has no result set, when a result set is
+unavailable or was not attempted, or when an item has no content: a claim that the context in the trace does not
+support could rest on context that the trace does not show. The claim level scores the share of grounded claims. The question level scores 1.0 when all
+of them are grounded, and 0.0 otherwise. Rubric additions apply to the per-claim calls.
+
+Claim citation coverage checks that the answer backs each claim with a citation whose source supports it. Citing a
+source is not enough: the source must state the claim or directly imply it. The metric works in three steps. First, it
+splits the answer into claims, with the judge or, in the `_claim_extractor` variants, with Orbitals, leaving out
+unverifiable claims. Second, one judge call reads the answer's inline citations, such as `[2]`, and finds the sources
+attached to each claim. When no citation is attached to any claim, for example because the answer names its sources only
+at the end, every source the answer cites counts for every claim; `metadata.citation_scope` is then `answer` instead of
+`claim`. Third, the judge makes one call per claim that cites a retrieved source, and decides whether those sources
+support it. A claim that cites no source, or only sources that match no retrieved item, is unsupported without a call;
+`counts.uncited_claims` counts the claims that cite no source. The claim level scores the share of claims that cite a
+supporting source. The question level scores 1.0 when all of them do, and 0.0 otherwise. Rubric additions apply to the
+third step.
+
+The sources are the entries of the answer's `citations`. Each entry is looked up by item `id`, then by `document_id`, in
+every available result set of the span; the adapter contract is in [trace normalization](docs/trace-normalization.md).
+An entry that matches no item is listed in `citations_not_found`, and supports nothing. An answer that cites nothing
+scores 0, so select these metrics only for agents whose adapter records citations. A computation is skipped when the
+answer makes no factual claim, when a cited item has no content, or when a cited source may be in a result set the trace
+does not show.
+
+Groundedness and claim citation coverage judge the same claims: the metrics of a sample that take claims from the same
+source, the judge or Orbitals, share one extraction. Both levels of a family's variant also share one assessment, unless
+their rubric additions differ, so the answer is assessed once and the two scores agree. Each shared step counts its
+usage once. The computation that first receives an assessment reports its usage, and the other names it in
+`usage_reported_by`. The assessment that first receives the extraction adds the extraction's usage to its own, and the
+other family's computations name the computation that runs it in `claim_extraction_usage_reported_by`. The claim levels
+also record their counts in `metadata.score_ratio`. For a metric whose scored computations all record one, the report
+adds `pooled_ratio`: the summed numerators over the summed denominators, such as the grounded claims of all answers over
+all their claims, while `scores.mean` averages the answers' shares.
 
 A judge failure is a failed computation whose `metadata.failure` says why: `misaligned` (judgments that don't match the
 judged items), `truncated` (the output reached its token limit), `invalid_output`, `context_overflow`, `timeout` or
@@ -385,8 +430,9 @@ by key. Every declared key is required by default; override `ground_truth_skip_r
 optional or to accept any one of them, returning `None` when the metric can run. Each computation records the ground
 truths it used.
 Metric computations, and the judge calls they make, can share state for one sample in
-`syllo_eval.evaluation.plan_executor.sample_cache`: a dict that starts empty for each sample and is dropped when the
-sample's metrics end, cancelling and awaiting any unfinished future left in it.
+`syllo_eval.evaluation.metrics.contracts.sample_cache` (also importable from `syllo_eval.evaluation.plan_executor`): a
+dict that starts empty for each sample and is dropped when the sample's metrics end, cancelling and awaiting any
+unfinished future left in it.
 
 ## Configuration
 
