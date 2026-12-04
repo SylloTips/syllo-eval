@@ -6,10 +6,20 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.claim_citation_cov
   ClaimCitationCoverageQuestionLevelClaimExtractorMetric,
   ClaimCitationCoverageQuestionLevelJudgeMetric,
 )
+from syllo_eval.evaluation.metrics.implementations.enterprise.groundedness import (
+  GroundednessClaimLevelClaimExtractorMetric,
+  GroundednessClaimLevelJudgeMetric,
+  GroundednessQuestionLevelClaimExtractorMetric,
+  GroundednessQuestionLevelJudgeMetric,
+)
 
 __all__ = [
   'ClaimCitationCoverageClaimLevelClaimExtractorMetric',
   'ClaimCitationCoverageClaimLevelJudgeMetric',
   'ClaimCitationCoverageQuestionLevelClaimExtractorMetric',
   'ClaimCitationCoverageQuestionLevelJudgeMetric',
+  'GroundednessClaimLevelClaimExtractorMetric',
+  'GroundednessClaimLevelJudgeMetric',
+  'GroundednessQuestionLevelClaimExtractorMetric',
+  'GroundednessQuestionLevelJudgeMetric',
 ]

@@ -91,6 +91,18 @@ class MetricClientRequirementsTest(unittest.TestCase):
     self.assertEqual(required_clients(judge_metrics), MetricClientRequirements(judge=True))
     self.assertEqual(required_clients(extractor_metrics), MetricClientRequirements(judge=True, claim_extractor=True))
 
+  def test_groundedness_needs_the_judge_and_its_extractor_variants_the_claim_extractor(self) -> None:
+    judge_only = available_metric_names(llm_judge_enabled=True)
+    with_extractor = available_metric_names(llm_judge_enabled=True, claim_extractor_enabled=True)
+    judge_metrics = ['groundedness_claim_level_judge', 'groundedness_question_level_judge']
+    extractor_metrics = ['groundedness_claim_level_claim_extractor', 'groundedness_question_level_claim_extractor']
+
+    self.assertFalse(set(judge_metrics) & set(available_metric_names(llm_judge_enabled=False)))
+    self.assertTrue(set(judge_metrics) <= set(judge_only) and not set(extractor_metrics) & set(judge_only))
+    self.assertTrue(set(extractor_metrics) <= set(with_extractor))
+    self.assertEqual(required_clients(judge_metrics), MetricClientRequirements(judge=True))
+    self.assertEqual(required_clients(extractor_metrics), MetricClientRequirements(judge=True, claim_extractor=True))
+
   def test_unknown_and_empty_selections_require_no_clients(self) -> None:
     self.assertFalse(required_clients([]).judge)
     self.assertFalse(required_clients(['not_a_metric']).judge)

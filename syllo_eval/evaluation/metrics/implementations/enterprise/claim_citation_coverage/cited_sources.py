@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from syllo_eval.evaluation.metric_support.retrieved_context import RetrievedItem
+from syllo_eval.evaluation.metric_support.retrieved_context import RetrievedItem, available_items
 from syllo_eval.model import Span
 from syllo_eval.trace_semantics import RetrievalItem
 
@@ -50,7 +50,7 @@ def cited_sources(span: Span) -> list[CitedSource]:
   answer = span.semantics.answer
   if answer is None:
     return []
-  items = _available_items(span)
+  items = available_items(span)
   return [
     CitedSource(number=number, citation=citation, items=_named_items(citation, items))
     for number, citation in enumerate(answer.citations, start=1)
@@ -70,21 +70,6 @@ def cited_sources_skip_reason(span: Span) -> str | None:
   if any(not source.found for source in sources) and not _retrieval_fully_observed(span):
     return 'Trace does not provide the retrieved items the answer cites.'
   return None
-
-
-def _available_items(span: Span) -> list[RetrievalItem]:
-  """The items of every available result set, each once, even when several stages list it."""
-  seen: set[tuple[str, str | None]] = set()
-  items: list[RetrievalItem] = []
-  for result in span.semantics.retrieval:
-    if result.availability != 'available':
-      continue
-    for item in result.items:
-      key = (item.id, item.content)
-      if key not in seen:
-        seen.add(key)
-        items.append(item)
-  return items
 
 
 def _named_items(citation: str, items: list[RetrievalItem]) -> tuple[RetrievalItem, ...]:

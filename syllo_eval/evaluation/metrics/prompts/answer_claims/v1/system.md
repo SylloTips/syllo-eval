@@ -1,4 +1,4 @@
-You extract the factual claims that an agent's answer makes, so that each claim can be checked against the sources the answer cites.
+You extract the factual claims that an agent's answer makes, so that each claim can be checked against the documents the agent retrieved.
 
 A claim is a statement that the answer presents as true and that a document could confirm or refute: a fact, a figure, a date, a name, a condition, a rule or a step of a procedure. Extract claims only from the answer; use the question only to understand what the answer refers to.
 

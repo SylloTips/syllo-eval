@@ -2,7 +2,10 @@ import unittest
 
 from syllo_eval.evaluation.judge import LlmJudgeRequest
 from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
-from syllo_eval.evaluation.metrics.implementations.enterprise import ClaimCitationCoverageClaimLevelJudgeMetric
+from syllo_eval.evaluation.metrics.implementations.enterprise import (
+  ClaimCitationCoverageClaimLevelJudgeMetric,
+  GroundednessClaimLevelJudgeMetric,
+)
 from syllo_eval.evaluation.metrics.implementations.plan.correctness_judge import PlanCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judge import (
   ContextualPrecisionDocumentJudgeMetric,
@@ -64,6 +67,13 @@ class PromptPrefixTest(unittest.IsolatedAsyncioTestCase):
       span(answer=Answer(text='A and B [1].', citations=['0']), retrieval=_documents('A and B facts')), {}
     )
     self.assert_fixed_text_first(*judge.requests[2:])
+
+    grounding = {'supporting_items': [1], 'reasoning': 'r'}
+    judge = Judge({'claims': ['A', 'B']}, grounding, grounding)
+    await GroundednessClaimLevelJudgeMetric(judge_client=judge).compute(
+      span(answer=Answer(text='A and B.'), retrieval=_documents('A and B facts')), {}
+    )
+    self.assert_fixed_text_first(*judge.requests[1:])
 
 
 if __name__ == '__main__':

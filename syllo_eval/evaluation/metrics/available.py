@@ -13,6 +13,12 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.claim_citation_cov
   ClaimCitationCoverageQuestionLevelClaimExtractorMetric,
   ClaimCitationCoverageQuestionLevelJudgeMetric,
 )
+from syllo_eval.evaluation.metrics.implementations.enterprise.groundedness import (
+  GroundednessClaimLevelClaimExtractorMetric,
+  GroundednessClaimLevelJudgeMetric,
+  GroundednessQuestionLevelClaimExtractorMetric,
+  GroundednessQuestionLevelJudgeMetric,
+)
 from syllo_eval.evaluation.metrics.implementations.plan.correctness_judge import PlanCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.plan.efficiency import PlanEfficiencyMetric
 from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judge import (
@@ -63,6 +69,10 @@ BUILTIN_METRICS: tuple[type[EvaluationMetric], ...] = (
   ContextualRecallSnippetClaimExtractorMetric,
   ContextualRecallDocumentStoredClaimsMetric,
   ContextualRecallSnippetStoredClaimsMetric,
+  GroundednessClaimLevelJudgeMetric,
+  GroundednessQuestionLevelJudgeMetric,
+  GroundednessClaimLevelClaimExtractorMetric,
+  GroundednessQuestionLevelClaimExtractorMetric,
   ClaimCitationCoverageClaimLevelJudgeMetric,
   ClaimCitationCoverageQuestionLevelJudgeMetric,
   ClaimCitationCoverageClaimLevelClaimExtractorMetric,

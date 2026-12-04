@@ -16,8 +16,8 @@ from syllo_eval.evaluation.metrics.implementations.enterprise import (
   ClaimCitationCoverageQuestionLevelClaimExtractorMetric,
   ClaimCitationCoverageQuestionLevelJudgeMetric,
 )
+from syllo_eval.evaluation.metrics.implementations.enterprise.answer_claims import AnswerClaims
 from syllo_eval.evaluation.metrics.implementations.enterprise.claim_citation_coverage.assessment import (
-  AnswerClaims,
   CitationAttachments,
   ClaimSupportJudgment,
 )
@@ -286,15 +286,21 @@ class ClaimCitationCoverageJudgeTest(unittest.IsolatedAsyncioTestCase):
     self.assertTrue(_metadata(question_result)['claim_results'][0]['supported'])
 
     with _sample():
-      await asyncio.gather(
+      strict, plain = await asyncio.gather(
         ClaimCitationCoverageClaimLevelJudgeMetric(judge_client=judge, rubric_addition='Be strict.').compute(
           target, {}
         ),
         question_level.compute(target, {}),
       )
-    # Different rubric additions make different prompts, so the levels do not share an assessment.
-    self.assertEqual(len(judge.requests), 12)
+    # Different rubric additions make different prompts, so the levels do not share an assessment. They still share the
+    # extraction of the claims, whose usage the first of them reports.
+    self.assertEqual(len(judge.requests), 11)
+    self.assertEqual(len(judge.of(AnswerClaims)), 2)
     self.assertEqual(sum('Be strict.' in request.system_prompt for request in judge.requests), 2)
+    self.assertEqual((_metadata(strict)['judge_calls'], _metadata(plain)['judge_calls']), (4, 3))
+    self.assertNotIn('claim_extraction_usage_reported_by', _metadata(strict))
+    self.assertEqual(_metadata(plain)['claim_extraction_usage_reported_by'], claim_level.name)
+    self.assertNotIn('usage_reported_by', _metadata(plain))
 
   async def test_the_plan_executor_shares_the_assessment_between_the_computations_of_a_sample(self) -> None:
     judge = _Judge(CLAIMS, _attached([1], [2]), SUPPORT)
