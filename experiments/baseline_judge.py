@@ -8,12 +8,14 @@ raises with its usage and never reaches the framework's own parsing. Every call 
 as they count Syllo-eval's, and failed units record the same failure classes.
 
 Promptfoo asks for no structured output: it parses the judge's text itself. ``BaselineJudge.generate_text`` returns
-such a call as a judge response, which the promptfoo baseline records itself (``promptfoo_baseline``).
+such a call as a judge response, which the promptfoo baseline records itself (``promptfoo_baseline``). Strands Evals
+formats its own Gemini requests and reads the responses itself: ``BaselineJudge.call`` sends each request within the
+same limits and retries, and ``record_judge_calls`` records the calls (``strands_baseline``).
 """
 
 import asyncio
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -56,6 +58,11 @@ def recorded_judge_calls() -> Iterator[list[LlmJudgeResponse]]:
     _recorded_calls.reset(token)
 
 
+def record_judge_calls(responses: Sequence[LlmJudgeResponse]) -> None:
+  """Record the successful calls of a framework that sends its own requests (``BaselineJudge.call``)."""
+  _recorded_calls.get().extend(responses)
+
+
 class BaselineJudge:
   """The shared judge's chat model, at the configured temperature, with its concurrency limit and retries."""
 
@@ -77,8 +84,7 @@ class BaselineJudge:
     """Send ``messages`` through ``runnable``, the chat model with structured output and its raw message, and record
     the call. ``validate`` turns the parsed output into the framework's schema, raising ``ValidationError``."""
     calls = _recorded_calls.get()
-    async with self._semaphore:
-      result, latency_seconds, attempts = await self._invoke(runnable, messages)
+    result, latency_seconds, attempts = await self.call(lambda: runnable.ainvoke(messages))
 
     raw = result['raw']
     if not isinstance(raw, AIMessage):
@@ -102,8 +108,7 @@ class BaselineJudge:
   async def generate_text(self, messages: Any) -> LlmJudgeResponse[JudgeText]:
     """Send ``messages`` to the chat model for a reply in plain text, and return the call, which the caller records.
     A reply without text raises with its usage, as a structured output that does not parse does."""
-    async with self._semaphore:
-      raw, latency_seconds, attempts = await self._invoke(self.chat_model, messages)
+    raw, latency_seconds, attempts = await self.call(lambda: self.chat_model.ainvoke(messages))
     if not isinstance(raw, AIMessage):
       raise DataMappingError(PROVIDER, 'chat model did not return an AI message')
     usage = LangChainLlmJudgeClient._usage(raw)
@@ -133,13 +138,18 @@ class BaselineJudge:
       attempts=attempts,
     )
 
-  async def _invoke(self, runnable: Runnable[Any, Any], messages: Any) -> tuple[Any, float, int]:
-    """The runnable's result, the latency of the attempt that succeeded, and the number of attempts."""
+  async def call[Result](self, request: Callable[[], Awaitable[Result]]) -> tuple[Result, float, int]:
+    """Make one judge call, ``request``, within the concurrency limit, retrying its rate limits. Return its result,
+    the latency of the attempt that succeeded, and the number of attempts; the caller records the call."""
+    async with self._semaphore:
+      return await self._invoke(request)
+
+  async def _invoke[Result](self, request: Callable[[], Awaitable[Result]]) -> tuple[Result, float, int]:
     attempt = 1
     while True:
       started = time.monotonic()
       try:
-        return await runnable.ainvoke(messages), time.monotonic() - started, attempt
+        return await request(), time.monotonic() - started, attempt
       except Exception as error:
         failure = ExternalServiceError(PROVIDER, 'judge', error)
         retry_delay = GeminiLlmJudgeClient._retry_delay_seconds(failure)

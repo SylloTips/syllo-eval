@@ -31,6 +31,7 @@ from indexing.vector_store import VectorStoreError
 from manifest import Manifest, StepStatus
 from openevals_baseline import OPENEVALS_VERSION, openevals_metrics
 from promptfoo_baseline import PROMPTFOO_VERSION, promptfoo_metrics
+from strands_baseline import STRANDS_AGENTS_VERSION, STRANDS_EVALS_VERSION, strands_metrics
 
 
 # Patching cli.httpx.Client patches the shared httpx module, so keep the real class for the mock client.
@@ -730,6 +731,7 @@ class _BaselineCliTestCase(unittest.TestCase):
         patch('cli.open_database', fake_database),
         patch('cli.open_openevals_judge', fake_judge),
         patch('cli.open_promptfoo_judge', fake_judge),
+        patch('cli.open_strands_judge', fake_judge),
         patch('cli._collection_run', collection_run),
         patch('cli._unresolved_samples', self.unresolved_samples),
         patch('cli._retry_samples', self.retry_samples),
@@ -1169,6 +1171,124 @@ class PromptfooCliTest(_BaselineCliTestCase):
 
     with redirect_stderr(io.StringIO()):
       status, _ = self._promptfoo()
+
+    self.assertEqual(status, 2)
+    self.db_manager.health_check.assert_not_awaited()
+    self.assertFalse(self.manifest.exists())
+
+
+class StrandsCliTest(_BaselineCliTestCase):
+  COMMAND = 'strands'
+  METRIC = 'strands_correctness'
+  # A check gets as many judge calls as the judge has attempts at a valid output, so the run records them.
+  JUDGE = {**_BaselineCliTestCase.JUDGE, 'output_attempts': 3}
+
+  def setUp(self) -> None:
+    super().setUp()
+    self.configuration = SimpleNamespace(id='erb/react/gpt', benchmark='erb')
+
+  def _strands(self, *args: str) -> tuple[int, str]:
+    factory = MagicMock(wraps=strands_metrics)
+    status, output = self._command(*args, patches=[patch('cli.strands_metrics', factory)])
+    if factory.called:
+      self.assertEqual(factory.call_args.args, (self.configuration.benchmark, self.judge))
+      self.assertEqual(factory.call_args.kwargs, {'output_token_limit': 65536})
+    return status, output
+
+  def _scored_metrics(self) -> list[str]:
+    return [metric.name for metric in self.build_service.call_args.kwargs['metrics']]
+
+  def test_scores_the_answers_of_an_erb_run_and_records_the_run(self) -> None:
+    self._finishing(EvaluationStatus.COMPLETED)
+    self._computation(MetricComputationStatus.FAILED, 'invalid_output')
+
+    status, output = self._strands('--max-concurrent-samples', '1')
+
+    self.assertEqual(status, 0, output)
+    step = f'strands:{self.source_run}'
+    self.service.repeat_evaluation.assert_awaited_once_with(
+      source_run_id=self.source_run,
+      metrics=[self.METRIC],
+      max_concurrent_samples=1,
+      sample_ids=None,
+      metadata={
+        'step': step,
+        'configuration': self.configuration.id,
+        'arm': 'strands',
+        'repetition': 1,
+        'judge': self.JUDGE,
+      },
+    )
+    records = Manifest(self.manifest).records()
+    self.assertEqual(
+      [(record.step, record.status) for record in records], [(step, StepStatus.STARTED), (step, StepStatus.COMPLETED)]
+    )
+    self.assertEqual(
+      records[-1].details,
+      {
+        'source_run_id': str(self.source_run),
+        'strands_evals_version': STRANDS_EVALS_VERSION,
+        'strands_agents_version': STRANDS_AGENTS_VERSION,
+        'judge': self.JUDGE,
+        'configuration': self.configuration.id,
+        'metrics': [self.METRIC],
+        'run_status': 'COMPLETED',
+        'failed_units': {self.METRIC: {'invalid_output': 1}},
+        'unresolved': [],
+      },
+    )
+
+  def test_scores_the_answers_of_a_wixqa_run_and_the_plans_of_a_tau2_run(self) -> None:
+    for benchmark, metric in (('wixqa', 'strands_correctness'), ('tau2', 'strands_goal_success')):
+      with self.subTest(benchmark=benchmark):
+        self._finishing(EvaluationStatus.COMPLETED)
+        self.configuration = SimpleNamespace(id=f'{benchmark}/agent/gpt', benchmark=benchmark)
+
+        status, output = self._strands()
+
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self._scored_metrics(), [metric])
+
+  def test_unresolved_samples_fail_the_step_until_a_retry_with_the_same_judge_resolves_them(self) -> None:
+    self._finishing(EvaluationStatus.COMPLETED)
+    self._computation(MetricComputationStatus.FAILED, 'provider')
+    self.unresolved = [uuid4()]
+
+    status, output = self._strands()
+
+    self.assertEqual(status, 1)
+    self.assertIn(f'score them again with --retry {self.run_id}', output)
+    first = self.run_id
+    self.run_id, self.unresolved, self.computations = uuid4(), [], []
+    self._finishing(EvaluationStatus.COMPLETED)
+
+    status, output = self._strands('--retry', str(first))
+
+    self.assertEqual(status, 0, output)
+    self.retry_samples.assert_awaited_once_with(
+      self.db_manager, first, self.source_run, [self.METRIC], judge=self.JUDGE
+    )
+    record = Manifest(self.manifest).latest()[f'strands:{self.source_run}']
+    self.assertEqual((record.status, record.run_ids), (StepStatus.COMPLETED, (first, self.run_id)))
+
+  def test_a_worker_that_does_not_start_fails_the_step(self) -> None:
+    @asynccontextmanager
+    async def failing_judge(config: Any, settings: Any) -> AsyncIterator[object]:
+      raise ValueError('Python did not start (python): not found.')
+      yield
+
+    status, output = self._command(patches=[patch('cli.open_strands_judge', failing_judge)])
+
+    self.assertEqual(status, 1)
+    self.assertIn('strands: failed: ValueError: Python did not start (python): not found.', output)
+    [record] = Manifest(self.manifest).records()
+    self.assertEqual(record.status, StepStatus.FAILED)
+
+  def test_without_a_judge_key_nothing_runs(self) -> None:
+    self.environment = {}
+
+    with redirect_stderr(io.StringIO()):
+      status, _ = self._strands()
 
     self.assertEqual(status, 2)
     self.db_manager.health_check.assert_not_awaited()
