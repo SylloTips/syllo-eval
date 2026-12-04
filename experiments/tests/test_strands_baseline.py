@@ -21,7 +21,7 @@ from syllo_eval.trace_semantics import Answer, ExecutionStep, PlanningData
 
 from agents.tau2 import Tau2TraceAdapter
 from baseline_judge import recorded_judge_calls
-from judge_fakes import FakeGemini, rate_limit
+from judge_fakes import FakeGemini, context_overflow, rate_limit
 from metric_fakes import EXPECTED_ANSWER, QUESTION, ground_truths, span, truth
 from strands_baseline import (
   STRANDS_AGENTS_VERSION,
@@ -484,6 +484,7 @@ class StrandsCorrectnessTest(unittest.IsolatedAsyncioTestCase):
       (response({'text': 'Correct.'}, output_tokens=OUTPUT_LIMIT), 2, 'truncated'),
       (httpx.ReadTimeout('slow'), 1, 'timeout'),
       (RuntimeError('500 internal'), 1, 'provider'),
+      (context_overflow(), 1, 'context_overflow'),
     ]
     for reply, judge_calls, failure in cases:
       with self.subTest(failure=failure):

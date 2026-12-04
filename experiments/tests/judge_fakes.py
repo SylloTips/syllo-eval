@@ -164,3 +164,17 @@ def rate_limit() -> ClientError:
     },
     None,
   )
+
+
+def context_overflow() -> ClientError:
+  return ClientError(
+    400,
+    {
+      'error': {
+        'code': 400,
+        'message': 'The input token count (1048577) exceeds the maximum number of tokens allowed (1048576).',
+        'status': 'INVALID_ARGUMENT',
+      }
+    },
+    None,
+  )

@@ -41,8 +41,9 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from google.genai import types
+from google.genai import errors, types
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_google_genai.chat_models import _handle_client_error
 from pydantic import BaseModel, ConfigDict, JsonValue
 from pydantic_settings import SettingsConfigDict
 
@@ -212,9 +213,7 @@ class StrandsJudge:
     contents = [types.Content.model_validate(content) for content in request['contents']]
     config = types.GenerateContentConfig.model_validate(request['config'])
     config.http_options = self._http_options
-    response, latency_seconds, attempts = await self._judge.call(
-      lambda: self._client.models.generate_content(model=self._model_name, contents=contents, config=config)
-    )
+    response, latency_seconds, attempts = await self._judge.call(lambda: self._generate(contents, config))
     call = LlmJudgeResponse(
       provider=PROVIDER,
       model=response.model_version or self._model_name,
@@ -226,6 +225,15 @@ class StrandsJudge:
     )
     exclude = {'sdk_http_response', 'automatic_function_calling_history', 'parsed'}
     return call, response.model_dump(mode='json', exclude_none=True, exclude=exclude)
+
+  async def _generate(
+    self, contents: list[types.Content], config: types.GenerateContentConfig
+  ) -> types.GenerateContentResponse:
+    try:
+      return await self._client.models.generate_content(model=self._model_name, contents=contents, config=config)
+    except errors.ClientError as error:
+      _handle_client_error(error, {'model': self._model_name})
+      raise
 
 
 def gemini_usage(response: types.GenerateContentResponse) -> dict[str, int] | None:
