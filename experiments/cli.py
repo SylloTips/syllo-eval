@@ -44,6 +44,7 @@ from analysis import (
   costs,
   known_order,
   labels,
+  multi_gold,
   plans,
   power,
   rankings,
@@ -180,11 +181,19 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     context_length.ARMS,
     'RQ3 Fact support as context grows: fact support decisions on ERB per part of the single-call judge input length.',
   ),
+  'multi-gold': (
+    partial(multi_gold.multi_gold, inputs_dir=multi_gold.INPUTS),
+    multi_gold.table,
+    (),
+    'RQ3 Multi-gold retrieval: gold recall, false accepts, cost and time of each judge on the frozen 80- and '
+    '320-document ERB lists, from the inputs in rq3/multi-gold.',
+  ),
   'significance': (
     partial(
       significance.significance,
       annotations_dir=DEFAULT_OUTPUTS / 'annotations' / 'erb-task1',
       rewards_dir=DEFAULT_OUTPUTS / 'tau2',
+      lists_dir=multi_gold.INPUTS,
     ),
     significance.table,
     (),
@@ -528,12 +537,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 async def _analyze(args: argparse.Namespace) -> int:
   compute, table, *_ = _ANALYSES[args.analysis]
   config = load_config(args.config_dir)
-  if args.analysis == 'costs':
+  if args.analysis in ('costs', 'multi-gold'):
     compute = partial(compute, prices=config.models.judge.prices)
   load_environment()
   try:
-    async with open_database(Settings()) as db_manager:
-      rows = await compute(db_manager, config.configurations, args.arms)
+    if args.analysis == 'multi-gold':
+      rows = compute()
+    else:
+      async with open_database(Settings()) as db_manager:
+        rows = await compute(db_manager, config.configurations, args.arms)
   except (ValueError, PersistenceError, psycopg.Error) as error:
     print(f'analyze: failed: {type(error).__name__}: {error}', file=sys.stderr)
     return 1

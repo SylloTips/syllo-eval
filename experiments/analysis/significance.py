@@ -9,7 +9,7 @@ import numpy as np
 from syllo_eval.infrastructure import DatabaseManager
 
 from ablation_metrics import AnswerCorrectnessWT, PlanCorrectnessWT
-from analysis import answers, attribution, context_length, labels, plans, relevance, trace_length
+from analysis import answers, attribution, context_length, labels, multi_gold, plans, relevance, trace_length
 from analysis.power import RESAMPLES, SEED, holm
 from analysis.runs import finished_runs, gold_documents, judge_runs, rounded
 from config import Configuration
@@ -334,6 +334,40 @@ def _length_rows(
   return rows
 
 
+def _list_outcome(inputs: multi_gold.Inputs, judge: str, question: str, n: str) -> tuple[float, int]:
+  found = multi_gold.verdicts(inputs, judge, question, n)
+  if found is None:
+    return 0.0, 0
+  golds = set(multi_gold.gold_slots(inputs, question, n))
+  return sum(found[slot] for slot in golds) / len(golds), sum(v for slot, v in enumerate(found) if slot not in golds)
+
+
+def _list_rows(inputs: multi_gold.Inputs, rng: np.random.Generator) -> list[dict[str, Any]]:
+  questions = sorted(inputs.questions)
+  pairs = [('sc', 'main'), ('deepeval', 'main'), ('deepeval', 'sc')]
+  rows: list[dict[str, Any]] = []
+  for n in multi_gold.SIZES:
+    outcomes = {
+      arm: [_list_outcome(inputs, judge, question, n) for question in questions]
+      for arm, judge in (('main', 'per-document'), ('sc', 'sc'), ('deepeval', 'deepeval'))
+    }
+    recall = {arm: np.array([found for found, _ in values]) for arm, values in outcomes.items()}
+    accepted = {arm: np.array([found for _, found in values], dtype=float) for arm, values in outcomes.items()}
+    boots = {arm: np.empty(RESAMPLES) for arm in outcomes}
+    accepted_boots = {arm: np.empty(RESAMPLES) for arm in outcomes}
+    for resample in range(RESAMPLES):
+      drawn = rng.integers(0, len(questions), len(questions))
+      for arm in outcomes:
+        boots[arm][resample] = recall[arm][drawn].mean()
+        accepted_boots[arm][resample] = accepted[arm][drawn].sum()
+    point = {arm: float(values.mean()) for arm, values in recall.items()}
+    rows += _compare('RQ3 lists', f'CP gold recall, {n} docs', point, boots, pairs)
+    if n == '320':
+      point = {arm: float(values.sum()) for arm, values in accepted.items()}
+      rows += _compare('RQ3 lists', f'CP non-gold accepted, {n} docs', point, accepted_boots, pairs)
+  return rows
+
+
 def _families(rows: Sequence[dict[str, Any]]) -> None:
   for block in dict.fromkeys(row['block'] for row in rows):
     tested = [row for row in rows if row['block'] == block and row['family']]
@@ -352,7 +386,7 @@ def _strongest(rows: Sequence[dict[str, Any]]) -> None:
   for row in rows:
     external = {arm: value for arm, value in values[(row['block'], row['test'])].items() if arm not in SYLLO_EVAL}
     external = {arm: value for arm, value in external.items() if not np.isnan(value)}
-    best = min if row['test'].endswith('other_accepted') else max
+    best = min if row['test'].endswith('other_accepted') or 'non-gold' in row['test'] else max
     row['strongest'] = best(external, key=external.__getitem__) if external else None
 
 
@@ -363,6 +397,7 @@ async def significance(
   *,
   annotations_dir: Path,
   rewards_dir: Path,
+  lists_dir: Path,
 ) -> list[dict[str, Any]]:
   cells = await _decisions(db_manager, configurations)
   pairs = await labels.label_pairs(db_manager, configurations, labels.ARMS)
@@ -407,6 +442,7 @@ async def significance(
     test = f'Plan AUROC, {part} tercile'
     rows += _clustered('Plan AUROC by trace length', test, scored, tasks, rewarded, pc, plan_pairs, auroc, rng)
   rows += _length_rows(verdicts, supported, tokens, rng)
+  rows += _list_rows(multi_gold.read_inputs(lists_dir), rng)
   _families(rows)
   _strongest(rows)
   return rows

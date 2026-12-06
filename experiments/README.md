@@ -43,7 +43,7 @@ of the trace it assesses. The paper asks three questions:
 |---|---|---|---|
 | RQ1 | Do the judges agree with human and benchmark references? | judge decisions vs. gold documents and facts; answer grades vs. two annotators; plan grades vs. task rewards | Table 2 |
 | RQ2 | Do the metrics rank agents of different quality correctly? | Kendall τ against reference rankings; significant pairs; configurations degraded on purpose | Table 3 |
-| RQ3 | Do the judges stay accurate, and affordable, as inputs grow? | retrieved lists of 5–80 documents; trace-length terciles and padding up to 128k tokens; judge cost | Table 4 |
+| RQ3 | Do the judges stay accurate, and affordable, as inputs grow? | retrieved lists of 5–320 documents; trace-length terciles and padding up to 128k tokens; judge cost | Table 4 |
 
 - **Benchmarks:** EnterpriseRAG-Bench (ERB), WixQA and τ²-bench retail.
 - **Agents:** a Dify ReAct agent, a smolagents CodeAgent, Open Deep Research and LangChain's deep agent, plus
@@ -85,6 +85,7 @@ expected output of each step.
 | `docker-compose.yml`, `Dockerfile` | the campaign environment (see Setup) |
 | `analysis/` | the results tables, computed from the stored judge runs (see Analysis) |
 | `tests/` | tests on synthetic data; `ImportBenchmarkTest` and `QdrantServerTest` also write to the configured database and Qdrant (see Verification) |
+| `rq3/multi-gold/` | the frozen RQ3 multi-gold lists and their verdicts, the inputs of `multi-gold` (see its README) |
 | `outputs/` | gitignored: manifest, raw trace exports, τ²-bench simulations and rewards, computations, annotation packets, stored CP, OpenEvals and promptfoo relevance verdicts, promptfoo's files |
 | `data/` | gitignored: benchmark downloads and search indexes |
 
@@ -1006,7 +1007,14 @@ write.
   one stream in that order, so a new block goes at the end. The resamples depend only on the items the published arms
   share, which promptfoo and Strands must cover, so adding an arm never moves a published cell. In each block, the
   published comparisons form one Holm family and those with promptfoo or Strands another; `p_holm_single` puts the
-  whole block in one family as a robustness check. Each row names the strongest external judge of its test.
+  whole block in one family as a robustness check. Each row names the strongest external judge of its test. Its
+  last block compares gold recall at 80 and 320 documents and non-gold accepts at 320 on the `multi-gold` lists.
+- `multi-gold` (RQ3 Multi-gold retrieval; no `--arms`, no database) reads the frozen lists and verdicts in
+  [`rq3/multi-gold/`](rq3/multi-gold/README.md) and gives, per judge and list size, the usable lists, golds and
+  non-golds accepted, CP from the verdicts against CP from the labels, gold recall by third of the list, and the paid
+  calls with their cost at `judge.prices` and latency. Its paired comparisons of per-question gold recall (10,000
+  resamples over questions, a sign test, and each question left out once) and its summary of the gold review, the
+  blind labels and DeepEval's accepted distractors reproduce the published run.
 
 ## Verification
 

@@ -677,6 +677,13 @@ rules and result metadata stay those of the compared metric.
   - Negatives exclude near-duplicates of the gold item, and for CR also documents containing a fact.
   - Lists are nested across n and seeded.
   - Balanced accuracy is computed over item (CP) or claim (CR) decisions, per n and per position.
+  - Hard negatives are screened with Jev 1.14 (TypeSafe AI): a candidate is kept when all three of its scores are
+    below 0.3: support for the expected answer, applicability to the question, and help answering it. The published
+    analysis uses the frozen document lists.
+  - Multi-gold lists: 41 ERB questions with at least three gold documents, each in nested lists of 80 and 320
+    documents (about 200k and 800k tokens) with its golds at evenly spaced, seeded slots. Per-document Syllo-eval,
+    Syllo-eval-SC and DeepEval judge each list once; a failed list counts as missing every gold. Gold recall and
+    non-gold accepts are compared over questions.
 - **Traces:**
   - Terciles use the input tokens the judge counts for the WT call: the rendered whole trace and the prompt. Units
     that overflow the judge's context window have no count and sort after every counted unit.

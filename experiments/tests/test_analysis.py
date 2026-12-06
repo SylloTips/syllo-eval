@@ -22,7 +22,7 @@ import tempfile
 from pathlib import Path
 
 from agentevals_baseline import AgentEvalsTrajectoryAccuracy
-from analysis import attribution, plans, relevance, significance, trace_length
+from analysis import attribution, multi_gold, plans, relevance, significance, trace_length
 from analysis.context_length import length_rows
 from analysis.costs import subtract_reused
 from analysis.known_order import order_rows
@@ -671,3 +671,24 @@ class SignificanceTest(unittest.TestCase):
     after = significance.rq1_rows({'relevance/erb': {**published, 'promptfoo': arm() | extra}}, judged_only=False)
 
     self.assertEqual([row for row in after if 'promptfoo' not in (row['a'], row['b'])], before)
+
+
+class MultiGoldTest(unittest.TestCase):
+  def test_a_list_judge_is_usable_only_with_one_verdict_per_document(self) -> None:
+    inputs = multi_gold.Inputs(
+      questions={'q': {'id': 'q', 'gold_ids': ['g'], 'lists': {'2': ['d', 'g']}}},
+      units={
+        ('per-document', 'q', 'd'): {'verdicts': '0'},
+        ('per-document', 'q', 'g'): {'verdicts': '1'},
+        ('sc', 'q', '2'): {'status': 'COMPLETED', 'verdicts': '01'},
+        ('deepeval', 'q', '2'): {'status': 'COMPLETED', 'verdicts': '011'},
+      },
+      ambiguous=frozenset(),
+      gold_review=[],
+      blind_labels=[],
+      distractors=[],
+    )
+
+    self.assertEqual(multi_gold.verdicts(inputs, 'per-document', 'q', '2'), [False, True])
+    self.assertEqual(multi_gold.verdicts(inputs, 'sc', 'q', '2'), [False, True])
+    self.assertIsNone(multi_gold.verdicts(inputs, 'deepeval', 'q', '2'))
