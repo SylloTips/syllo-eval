@@ -22,7 +22,7 @@ import tempfile
 from pathlib import Path
 
 from agentevals_baseline import AgentEvalsTrajectoryAccuracy
-from analysis import attribution, plans, relevance, trace_length
+from analysis import attribution, plans, relevance, significance, trace_length
 from analysis.context_length import length_rows
 from analysis.costs import subtract_reused
 from analysis.known_order import order_rows
@@ -653,3 +653,21 @@ class CostsTest(unittest.TestCase):
     subtract_reused(units, {store: {'x': 1.0, 'y': 2.0}})
 
     self.assertEqual([unit['paid'] for unit in units], [1.0, 2.0, 0.0])
+
+
+class SignificanceTest(unittest.TestCase):
+  def test_a_new_arm_leaves_the_published_cells_unchanged(self) -> None:
+    rng = np.random.default_rng(1)
+    keys = [('erb/react/gpt', f'q{question}', f'd{item}') for question in range(6) for item in range(4)]
+    gold = rng.random(len(keys)) < 0.5
+
+    def arm() -> dict[tuple[str, str, str], Decision]:
+      accepted = rng.random(len(keys)) < 0.6
+      return {key: Decision(UUID(int=0), key[2], bool(a), bool(g)) for key, a, g in zip(keys, accepted, gold)}
+
+    published = {name: arm() for name in significance.RQ1_ARMS}
+    before = significance.rq1_rows({'relevance/erb': published}, judged_only=False)
+    extra = {('erb/react/gpt', 'q9', 'd0'): Decision(UUID(int=0), 'd0', True, True)}
+    after = significance.rq1_rows({'relevance/erb': {**published, 'promptfoo': arm() | extra}}, judged_only=False)
+
+    self.assertEqual([row for row in after if 'promptfoo' not in (row['a'], row['b'])], before)

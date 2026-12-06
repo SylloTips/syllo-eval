@@ -997,6 +997,16 @@ write.
   Rows give calls and tokens per judged question for each metric, per question for all metrics together, and the
   latency of the chain's first run over the most metrics, per configuration and pooled over each benchmark's
   reported configurations.
+- `significance` (no `--arms`: each block compares every arm that scored it) runs paired bootstrap tests (10,000
+  resamples, seed 0, percentile intervals, two-sided p) over questions, τ²-bench tasks or traces: RQ1 κ and acceptance
+  differences per task (relevance on ERB and WixQA, fact support on ERB), on all facts and on judged facts only, with
+  Syllo-eval runs 2 and 3 at raw p; ρ with the label-based scores of `label-agreement`; answer ρ on the 180 graded
+  answers and on the 145 that WT scored (OpenEvals there at raw p); plan AUROC; answer and plan terciles of trace
+  length; and fact support κ by context length. Each RQ1 task draws its resamples from the seed; the other blocks share
+  one stream in that order, so a new block goes at the end. The resamples depend only on the items the published arms
+  share, which promptfoo and Strands must cover, so adding an arm never moves a published cell. In each block, the
+  published comparisons form one Holm family and those with promptfoo or Strands another; `p_holm_single` puts the
+  whole block in one family as a robustness check. Each row names the strongest external judge of its test.
 
 ## Verification
 

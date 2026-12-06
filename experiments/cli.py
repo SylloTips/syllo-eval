@@ -50,6 +50,7 @@ from analysis import (
   relevance,
   retest,
   scores,
+  significance,
   trace_length,
 )
 from benchmarks import orbitals_claims
@@ -178,6 +179,16 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     context_length.table,
     context_length.ARMS,
     'RQ3 Fact support as context grows: fact support decisions on ERB per part of the single-call judge input length.',
+  ),
+  'significance': (
+    partial(
+      significance.significance,
+      annotations_dir=DEFAULT_OUTPUTS / 'annotations' / 'erb-task1',
+      rewards_dir=DEFAULT_OUTPUTS / 'tau2',
+    ),
+    significance.table,
+    (),
+    'Paired bootstrap tests of the judge comparisons, with Holm-adjusted p per block.',
   ),
 }
 _BENCHMARK_STEPS = {
@@ -436,13 +447,16 @@ def build_parser() -> argparse.ArgumentParser:
   for name, (_, _, arms, description) in _ANALYSES.items():
     command = analyses.add_parser(name, help=description, description=description)
     default_arms = [arm for arm in ('main', 'sc') if arm in arms]
-    command.add_argument(
-      '--arms',
-      nargs='+',
-      choices=arms,
-      default=default_arms,
-      help=f'Arms to analyze (default: {" ".join(default_arms)}).',
-    )
+    if arms:
+      command.add_argument(
+        '--arms',
+        nargs='+',
+        choices=arms,
+        default=default_arms,
+        help=f'Arms to analyze (default: {" ".join(default_arms)}).',
+      )
+    else:
+      command.set_defaults(arms=())
     command.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
     command.add_argument(
       '--output', type=Path, default=DEFAULT_OUTPUTS / 'analysis' / f'{name}.json', help='JSON file of the rows.'
