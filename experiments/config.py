@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PositiveInt, model_validator
 
 from syllo_eval.settings import load_settings_env
 
@@ -16,6 +16,7 @@ DATA_DIR = EXPERIMENTS_DIR / 'data'
 
 PILOT_SUFFIX = '-pilot'
 Benchmark = Literal['erb', 'wixqa', 'tau2']
+Cohort = Literal['absent', 'first', 'middle', 'last']
 AgentStack = Literal['react', 'smolagents', 'odr', 'deepagents', 'tau2-llm-agent']
 
 
@@ -190,6 +191,13 @@ class JudgeSamplesConfig(_ConfigModel):
   annotated_samples: dict[Benchmark, tuple[str, ...]] = Field(default_factory=dict)
 
 
+class InputGrowthConfig(_ConfigModel):
+  sizes: tuple[PositiveInt, ...] = Field(min_length=1)
+  search_depth: PositiveInt
+  candidates: PositiveInt
+  questions: dict[Cohort, tuple[str, ...]]
+
+
 class ExperimentConfig(_ConfigModel):
   models: ModelsConfig
   configurations: tuple[Configuration, ...] = Field(min_length=1)
@@ -198,6 +206,7 @@ class ExperimentConfig(_ConfigModel):
   odr: OdrConfig
   deepagents: DeepAgentsConfig
   judge_samples: JudgeSamplesConfig = JudgeSamplesConfig()
+  input_growth: dict[Benchmark, InputGrowthConfig] = Field(default_factory=dict)
 
   @model_validator(mode='after')
   def _check_references(self) -> 'ExperimentConfig':
@@ -240,6 +249,7 @@ def load_config(config_dir: Path = CONFIG_DIR) -> ExperimentConfig:
     odr=_read_yaml(config_dir / 'odr.yaml'),
     deepagents=_read_yaml(config_dir / 'deepagents.yaml'),
     judge_samples=_read_yaml(config_dir / 'judge.yaml'),
+    input_growth=_read_yaml(config_dir / 'input_growth.yaml'),
   )
 
 

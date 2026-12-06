@@ -10,7 +10,8 @@ traces that the whole-trace ablation reads (`ablation_metrics.py`), the failures
 the judge runs the analysis reads (`analysis/`). It relies on `datasets.get_by_name`, `samples.list_by_dataset`,
 `ground_truths.list_by_key`, `ground_truths.bulk_create`, `spans.list_by_trace`, `evaluation_runs.list_runs`,
 `evaluation_run_samples.list_by_evaluation_run` and `metric_computations.list_by_evaluation_run`. The analysis also
-reads the start time of search spans with SQL, which no repository returns.
+reads the start time of search spans with SQL, which no repository returns, and input growth reads its template search
+spans the same way.
 
 The ablations and the DeepEval, AgentEvals, OpenEvals, promptfoo and Strands Evals baselines also rely on a few library
 internals:
@@ -81,6 +82,7 @@ expected output of each step.
 | `dify/` | the Dify agent's DSL, configuration guide, and the Compose override that runs Dify beside Phoenix |
 | `indexing/` | the search indexes of the ERB and WixQA knowledge bases: embedding model, Qdrant vector store, pipeline |
 | `search_tool/` | the agents' search tool: an MCP server over the search index of one knowledge base |
+| `input_growth.py` | RQ3's lists of hard negatives and their judging (see Input growth) |
 | `scripts/` | `index-benchmark.sh`, which launches the indexing of one knowledge base; `setup-tau2.sh` and `setup-strands.sh`, which create the τ²-bench and Strands Evals environments; `dify.sh`, which runs Dify; `dify-patch-plugins.sh`, which adapts Dify's plugins to GPT models and token counting |
 | `docker-compose.yml`, `Dockerfile` | the campaign environment (see Setup) |
 | `analysis/` | the results tables, computed from the stored judge runs (see Analysis) |
@@ -892,6 +894,46 @@ poetry run syllo-exp collect --configuration tau2/llm-agent/gpt/trial-1 --max-co
   apart (60). Any other failure fails the sample at once. A cancelled call stops its process, which still exports the
   spans it has.
 
+## Input growth
+
+RQ3 measures whether contextual precision holds as the judged list grows.
+[`configs/input_growth.yaml`](configs/input_growth.yaml) pins, per benchmark, questions with exactly one gold document
+by `sample_key`, the cohort of each, the list sizes and the search depth. `absent` lists hold hard negatives only;
+`first`, `middle` and `last` lists put the gold document at index 0, n // 2 or n − 1.
+
+```bash
+poetry run syllo-exp input-growth build --benchmark wixqa     # questions, templates and pools of hard negatives
+poetry run syllo-exp input-growth judge --benchmark wixqa --sizes 80
+poetry run syllo-exp input-growth analyze --benchmark wixqa
+```
+
+- **Build** reads each question with its expected answer, gold document and template: its first search span with
+  available documents, in the earliest run that has one. It ranks the knowledge base with the search tool's hybrid
+  search, fusing the first `search_depth` documents of each ranking and keeping `candidates`. It then screens them in
+  rank order, 80 at a time, with TypeSafe's Jev (`TYPESAFE_API_KEY`), until the pool is as large as the longest list.
+  - A document is a hard negative when all three of Jev's questions score below 0.3: does it support the expected
+    answer, apply to the question, answer it.
+  - The pool keeps the first hard negatives in rank order, shuffled once with the sample id as seed. Every list is a
+    prefix of it, so the lists of one question nest.
+  - A question short of hard negatives stops the build: replace it in the config.
+  - It writes `outputs/input-growth/<benchmark>.json`, with the Jev scores of the gold and of every pooled document.
+- **Judge** builds each list in memory: the template span with one selected result holding the list. Syllo-eval-SC
+  and DeepEval score each list. Per-document Syllo-eval judges each document of a question once, in a list of one, and
+  its verdicts make every list.
+  - Per-document verdicts go through the main arm's verdict store (`--verdict-store`), so verdicts the campaign
+    already holds are reused, with their usage.
+  - It appends one line per unit to `<benchmark>-results.jsonl` and skips units that completed or failed with an
+    outcome of the judge, so it resumes.
+  - `--sizes` limits the lists judged; `--max-concurrent-requests` overrides the judge's concurrency.
+- **Analyze** reports, per framework, size and cohort (and all cohorts):
+  - sensitivity on gold documents, specificity on negatives, and balanced accuracy with a 95% CI from a question
+    bootstrap (10,000 resamples, seed 0);
+  - the share of lists whose CP equals the label CP, and the mean absolute error;
+  - for SC and DeepEval, the share of decisions that agree with the per-document verdicts.
+
+  A failed list counts every decision as wrong and has no CP. The rows go to
+  `outputs/analysis/input-growth-<benchmark>.json`.
+
 ## Analysis
 
 `syllo-exp analyze <table>` computes a results table from the completed judge runs, prints it and writes its rows to
@@ -1063,7 +1105,8 @@ The parent project's `poetry run ruff check .` and `poetry run ruff format .` al
    - the OpenEvals baseline (`syllo-exp openevals`);
    - the promptfoo baseline, on the ERB and WixQA runs (`syllo-exp promptfoo`);
    - the Strands Evals baseline (`syllo-exp strands`).
-3. **Construct.** RQ3 lists and padded traces are imported as new traces.
+3. **Construct.** RQ3 lists are built in memory from stored search spans (`syllo-exp input-growth`); padded traces are
+   imported as new traces.
 4. **Annotate.** Humans grade 240 answers and verify ERB facts.
 5. **Analyze.** Tables 2–4 and every red placeholder are regenerated from the exports.
 

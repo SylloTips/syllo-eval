@@ -184,31 +184,34 @@ class QdrantSearchIndex:
     # Qdrant's status of the collection when it was opened: 'green' once its optimizers are done.
     self.status = status
 
-  async def search(self, vector: Sequence[float], query: str, limit: int) -> list[StoredPoint]:
-    """The ``limit`` best points for a query, given its embedding."""
+  async def search(
+    self, vector: Sequence[float], query: str, limit: int, depth: int = RANKING_LIMIT
+  ) -> list[StoredPoint]:
+    """The ``limit`` best points for a query, given its embedding, fusing the first ``depth`` of each ranking."""
     rankings = await self._rankings(
       [
         models.QueryRequest(query=list(vector), using=DENSE_VECTOR, params=models.SearchParams(exact=True)),
         models.QueryRequest(query=bm25_document(query, self.metadata['bm25_average_length']), using=BM25_VECTOR),
-      ]
+      ],
+      depth,
     )
     return await self.retrieve(reciprocal_rank_fusion(rankings)[:limit])
 
-  async def _rankings(self, requests: Sequence[models.QueryRequest]) -> list[list[str]]:
-    """The first ``RANKING_LIMIT`` ids of each ranking, with equal scores ordered by id.
+  async def _rankings(self, requests: Sequence[models.QueryRequest], depth: int) -> list[list[str]]:
+    """The first ``depth`` ids of each ranking, with equal scores ordered by id.
 
     Each ranking is fetched past its cut, and further while the documents that tie at the cut run past what was
     fetched, so that the id decides which of them make the cut.
     """
-    fetched = 2 * RANKING_LIMIT
+    fetched = 2 * depth
     while True:
       with _requests(f'search {self.collection}'):
         responses = await self._client.query_batch_points(
           self.collection, requests=[request.model_copy(update={'limit': fetched}) for request in requests]
         )
       rankings = [sorted(response.points, key=lambda point: (-point.score, str(point.id))) for response in responses]
-      if not any(_tie_runs_past(ranking, fetched) for ranking in rankings):
-        return [[str(point.id) for point in ranking[:RANKING_LIMIT]] for ranking in rankings]
+      if not any(_tie_runs_past(ranking, fetched, depth) for ranking in rankings):
+        return [[str(point.id) for point in ranking[:depth]] for ranking in rankings]
       fetched *= 2
 
   async def retrieve(self, ids: Sequence[str]) -> list[StoredPoint]:
@@ -271,9 +274,9 @@ async def search_index(client: AsyncQdrantClient, collection: str) -> QdrantSear
   return QdrantSearchIndex(client, collection, metadata, str(info.status.value))
 
 
-def _tie_runs_past(ranking: Sequence[models.ScoredPoint], fetched: int) -> bool:
+def _tie_runs_past(ranking: Sequence[models.ScoredPoint], fetched: int, depth: int) -> bool:
   """Whether the score at the cut may continue past the fetched points: they fill the fetch and end on that score."""
-  return len(ranking) == fetched and ranking[RANKING_LIMIT - 1].score == ranking[-1].score
+  return len(ranking) == fetched and ranking[depth - 1].score == ranking[-1].score
 
 
 def _has_search_vectors(params: models.CollectionParams, dimension: int) -> bool:

@@ -36,12 +36,14 @@ from syllo_eval.model import (
 from syllo_eval.settings import GeminiJudgeSettings, OrbitalsSettings, Settings
 
 import collect
+import input_growth
 from agentevals_baseline import AGENTEVALS_VERSION, AgentEvalsTrajectoryAccuracy
 from analysis import (
   answers,
   attribution,
   context_length,
   costs,
+  growth,
   known_order,
   labels,
   multi_gold,
@@ -72,7 +74,7 @@ from config import (
 from deepeval_baseline import DEEPEVAL_VERSION, METRIC_KEYS, deepeval_metrics, open_deepeval_judge
 from indexing import pipeline as index_pipeline
 from indexing.embedding import AzureFoundrySettings, Embedder, EmbeddingError, open_embedding_client
-from indexing.vector_store import QdrantSettings, VectorStore, VectorStoreError, open_vector_store
+from indexing.vector_store import QdrantSettings, VectorStore, VectorStoreError, open_search_index, open_vector_store
 from judge import ARMS, JUDGE_OUTCOMES, judge_metrics, open_judge_client
 from manifest import Manifest, StepStatus
 from openevals_baseline import METRIC_KEYS as OPENEVALS_METRIC_KEYS
@@ -199,6 +201,11 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     (),
     'Paired bootstrap tests of the judge comparisons, with Holm-adjusted p per block.',
   ),
+}
+_INPUT_GROWTH_STEPS = {
+  'build': 'Draw hard negatives for the configured questions: hybrid search, Jev screen, one shuffled pool each.',
+  'judge': 'Judge the lists with per-document Syllo-eval, Syllo-eval-SC and DeepEval, resuming earlier results.',
+  'analyze': 'Balanced accuracy, CP against the label CP, and agreement with per-document verdicts, per list size.',
 }
 _BENCHMARK_STEPS = {
   'fetch': 'Download the pinned benchmark files, verifying their size and SHA-256.',
@@ -451,6 +458,43 @@ def build_parser() -> argparse.ArgumentParser:
   search.add_argument('--port', type=_positive_int, default=8000, help='Port to listen on (default: 8000).')
   search.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
 
+  growth_command = commands.add_parser(
+    'input-growth', help='RQ3 input growth: contextual precision on retrieved lists of hard negatives of growing size.'
+  )
+  growth_steps = growth_command.add_subparsers(dest='step', required=True)
+  for step, description in _INPUT_GROWTH_STEPS.items():
+    command = growth_steps.add_parser(step, help=description, description=description)
+    command.add_argument('--benchmark', choices=('wixqa', 'erb'), required=True, help='Benchmark of the questions.')
+    command.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
+    command.add_argument(
+      '--output-dir',
+      type=Path,
+      default=DEFAULT_OUTPUTS / 'input-growth',
+      help='Folder of the questions file, <benchmark>.json, and the judgments, <benchmark>-results.jsonl.',
+    )
+    if step == 'build':
+      command.add_argument('--data-dir', type=Path, default=DATA_DIR, help='Folder of the converted benchmarks.')
+    if step == 'judge':
+      command.add_argument(
+        '--frameworks',
+        nargs='+',
+        choices=input_growth.FRAMEWORKS,
+        default=list(input_growth.FRAMEWORKS),
+        help='Frameworks to run (default: all).',
+      )
+      command.add_argument(
+        '--verdict-store',
+        type=Path,
+        default=DEFAULT_OUTPUTS / 'judge_verdicts.sqlite',
+        help="Per-document verdicts reused across runs (default: the main arm's).",
+      )
+      command.add_argument(
+        '--max-concurrent-requests', type=_positive_int, help="Judge calls at once (default: the judge config's)."
+      )
+      command.add_argument(
+        '--sizes', nargs='+', type=_positive_int, help="List sizes to judge (default: the config's)."
+      )
+
   analyze = commands.add_parser('analyze', help='Compute a results table from the stored judge runs (read-only).')
   analyses = analyze.add_subparsers(dest='analysis', required=True)
   for name, (_, _, arms, description) in _ANALYSES.items():
@@ -531,6 +575,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     return asyncio.run(_judge(args))
   elif args.command == 'analyze':
     return asyncio.run(_analyze(args))
+  elif args.command == 'input-growth':
+    return asyncio.run(_input_growth(args))
   return 0
 
 
@@ -553,6 +599,65 @@ async def _analyze(args: argparse.Namespace) -> int:
   args.output.write_text(json.dumps(rows, indent=2) + '\n')
   print('\n'.join(table(rows)))
   print(f'Rows written to {args.output}')
+  return 0
+
+
+async def _input_growth(args: argparse.Namespace) -> int:
+  config = load_config(args.config_dir)
+  growth_config = config.input_growth[args.benchmark]
+  questions_file = args.output_dir / f'{args.benchmark}.json'
+  results_file = args.output_dir / f'{args.benchmark}-results.jsonl'
+  load_environment()
+  if args.step == 'build':
+    source = config.benchmarks[args.benchmark]
+    foundry, typesafe = AzureFoundrySettings(), input_growth.TypeSafeSettings()
+    if foundry.base_url is None or foundry.api_key is None or typesafe.api_key is None:
+      print('build needs AZURE_FOUNDRY_BASE_URL, AZURE_FOUNDRY_API_KEY and TYPESAFE_API_KEY.', file=sys.stderr)
+      return 2
+    try:
+      async with open_database(Settings()) as db_manager:
+        questions = await input_growth.load_questions(db_manager, args.benchmark, source, growth_config, args.data_dir)
+      async with (
+        open_search_index(QdrantSettings(), index_pipeline.collection_name(source)) as index,
+        open_embedding_client(config.models.embedding, foundry) as embedder,
+        input_growth.open_jev_client(typesafe) as jev,
+      ):
+        questions = await input_growth.build(questions, growth_config, source.dataset_name, index, embedder, jev)
+    except (ValueError, PersistenceError, psycopg.Error, EmbeddingError, VectorStoreError, httpx.HTTPError) as error:
+      print(f'input-growth build: failed: {type(error).__name__}: {error}', file=sys.stderr)
+      return 1
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    questions_file.write_text(json.dumps(questions, ensure_ascii=False))
+    screened = sum(question['screened'] for question in questions)
+    print(f'{args.benchmark}: {len(questions)} questions, {screened} documents screened; written to {questions_file}')
+    return 0
+  questions = json.loads(questions_file.read_text())
+  if args.step == 'judge':
+    judge_config = config.models.judge
+    if args.max_concurrent_requests:
+      judge_config = judge_config.model_copy(update={'max_concurrent_requests': args.max_concurrent_requests})
+    unknown = sorted(set(args.sizes or ()) - set(growth_config.sizes))
+    if unknown:
+      print(f'Not list sizes of {args.benchmark} in configs/input_growth.yaml: {unknown}', file=sys.stderr)
+      return 2
+    judged = await input_growth.judge(
+      questions,
+      args.sizes or growth_config.sizes,
+      args.frameworks,
+      results_file,
+      judge_config,
+      GeminiJudgeSettings(),
+      args.verdict_store,
+    )
+    print(f'{args.benchmark}: {judged} units judged; written to {results_file}')
+    return 0
+  records = [json.loads(line) for line in results_file.read_text().splitlines()]
+  rows = growth.rows(questions, records, growth_config.sizes)
+  output = DEFAULT_OUTPUTS / 'analysis' / f'input-growth-{args.benchmark}.json'
+  output.parent.mkdir(parents=True, exist_ok=True)
+  output.write_text(json.dumps(rows, indent=2) + '\n')
+  print('\n'.join(growth.table(rows)))
+  print(f'Rows written to {output}')
   return 0
 
 
