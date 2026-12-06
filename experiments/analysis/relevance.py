@@ -26,8 +26,9 @@ from analysis.runs import (
 from config import Configuration
 from deepeval_baseline import DeepEvalContextualPrecision
 from openevals_baseline import OpenEvalsRetrievalRelevance
+from promptfoo_baseline import PromptfooContextRelevance
 
-ARMS = ('main', 'sc', 'deepeval', 'openevals')
+ARMS = ('main', 'sc', 'deepeval', 'openevals', 'promptfoo')
 CP_METRICS = frozenset(
   metric.metric_name
   for metric in (
@@ -35,6 +36,7 @@ CP_METRICS = frozenset(
     ContextualPrecisionSC,
     DeepEvalContextualPrecision,
     OpenEvalsRetrievalRelevance,
+    PromptfooContextRelevance,
   )
 )
 
@@ -48,7 +50,7 @@ class Decision:
   judged: bool = True
 
 
-def _rankings(metadata: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+def search_rankings(metadata: Mapping[str, Any]) -> list[Mapping[str, Any]]:
   return metadata.get('rankings') or [metadata]
 
 
@@ -72,7 +74,7 @@ def decisions(
     if computation.status is MetricComputationStatus.COMPLETED:
       verdicts = [
         (result['retrieved_id'], result['relevant'])
-        for ranking in _rankings(computation.metadata or {})
+        for ranking in search_rankings(computation.metadata or {})
         for result in ranking['rank_results']
       ]
     else:
@@ -126,7 +128,9 @@ async def run_decisions(
     cursor = await conn.execute('SELECT external_id, start_time FROM span WHERE external_id = ANY(%s)', (span_ids,))
     span_starts = dict(await cursor.fetchall())
   source_rankings = {
-    c.span_ids[0]: [document_id for ranking in _rankings(c.metadata or {}) for document_id in ranking['ranked_ids']]
+    c.span_ids[0]: [
+      document_id for ranking in search_rankings(c.metadata or {}) for document_id in ranking['ranked_ids']
+    ]
     for c in source
     if c.metric == NdcgAt10DocumentMetric.metric_name and c.status is MetricComputationStatus.COMPLETED
   }

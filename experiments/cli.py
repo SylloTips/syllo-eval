@@ -40,7 +40,9 @@ from agentevals_baseline import AGENTEVALS_VERSION, AgentEvalsTrajectoryAccuracy
 from analysis import (
   answers,
   attribution,
+  context_length,
   known_order,
+  labels,
   plans,
   power,
   rankings,
@@ -157,6 +159,18 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     trace_length.table,
     trace_length.ARMS,
     'RQ3 Trace length: AC against the human grades and PC against the tau2-bench reward, per tercile of trace length.',
+  ),
+  'label-agreement': (
+    labels.label_agreement,
+    labels.table,
+    labels.ARMS,
+    'CP against gold-label CP and CR against set recall: Pearson r, Spearman ρ and the mean absolute gap.',
+  ),
+  'context-length': (
+    context_length.context_length,
+    context_length.table,
+    context_length.ARMS,
+    'RQ3 Fact support as context grows: fact support decisions on ERB per part of the single-call judge input length.',
   ),
 }
 _BENCHMARK_STEPS = {

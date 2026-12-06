@@ -22,8 +22,10 @@ import tempfile
 from pathlib import Path
 
 from agentevals_baseline import AgentEvalsTrajectoryAccuracy
-from analysis import attribution, plans, trace_length
+from analysis import attribution, plans, relevance, trace_length
+from analysis.context_length import length_rows
 from analysis.known_order import order_rows
+from analysis.labels import cp_pairs
 from analysis.power import RESAMPLES, SEED, bootstrap_p_value, holm, power_rows
 from analysis.rankings import ranking_rows
 from analysis.relevance import Decision, decisions, summary
@@ -39,6 +41,13 @@ from openevals_baseline import (
   OpenEvalsPlanAdherence,
   OpenEvalsRetrievalRelevance,
 )
+from promptfoo_baseline import (
+  PromptfooContextRelevance,
+  PromptfooFactuality,
+  PromptfooGoldClaimsContextRecall,
+  PromptfooOrbitalsClaimsContextRecall,
+)
+from strands_baseline import StrandsCorrectness, StrandsGoalSuccess
 
 CONFIGURATIONS = [
   Configuration(id='erb/react/gpt', benchmark='erb', agent='react', model='gpt'),
@@ -307,12 +316,28 @@ class QuestionScoresTest(unittest.TestCase):
       OpenEvalsCorrectness,
       OpenEvalsPlanAdherence,
       AgentEvalsTrajectoryAccuracy,
+      PromptfooContextRelevance,
+      PromptfooGoldClaimsContextRecall,
+      PromptfooOrbitalsClaimsContextRecall,
+      PromptfooFactuality,
+      StrandsCorrectness,
+      StrandsGoalSuccess,
     )
 
-    self.assertEqual([LABELS[metric.metric_name] for metric in baselines], ['CP', 'CR', 'CR', 'AC', 'PC', 'PC'])
-    self.assertIn(OpenEvalsGoldClaimsGroundedness.metric_name, attribution.CR_METRICS)
+    self.assertEqual(
+      [LABELS[metric.metric_name] for metric in baselines],
+      ['CP', 'CR', 'CR', 'AC', 'PC', 'PC', 'CP', 'CR', 'CR', 'AC', 'AC', 'PC'],
+    )
     self.assertLessEqual(
-      {OpenEvalsPlanAdherence.metric_name, AgentEvalsTrajectoryAccuracy.metric_name}, plans.PC_METRICS
+      {OpenEvalsRetrievalRelevance.metric_name, PromptfooContextRelevance.metric_name}, relevance.CP_METRICS
+    )
+    self.assertLessEqual(
+      {OpenEvalsGoldClaimsGroundedness.metric_name, PromptfooGoldClaimsContextRecall.metric_name},
+      attribution.CR_METRICS,
+    )
+    self.assertLessEqual(
+      {OpenEvalsPlanAdherence.metric_name, AgentEvalsTrajectoryAccuracy.metric_name, StrandsGoalSuccess.metric_name},
+      plans.PC_METRICS,
     )
 
   def test_set_recall_on_cr_keeps_only_the_questions_cr_scores(self) -> None:
@@ -578,3 +603,37 @@ class TraceLengthTest(unittest.IsolatedAsyncioTestCase):
       self.assertRaisesRegex(ValueError, 'openevals scores 1 τ²-bench trajectories outside'),
     ):
       await trace_length._plan_rows(mock.Mock(), [], ('openevals',), Path('x'), {'a': 1, 'b': 2, 'c': 3})
+
+
+class LabelAgreementTest(unittest.TestCase):
+  def test_gold_cp_scores_the_judge_s_own_rankings_and_a_question_without_search_scores_zero(self) -> None:
+    searched, unsearched, unlabeled = uuid4(), uuid4(), uuid4()
+    judged = _computation(searched, 'a', [('x', True), ('g', True)])
+    judged.score = 0.75
+    no_search = _unit(unsearched, 'contextual_precision_document_judge_sc', skip='No spans found for target span type.')
+    computations = [
+      judged,
+      _computation(searched, 'b', None, failure='misaligned'),
+      no_search,
+      _computation(unlabeled, 'a', [('x', True)]),
+    ]
+    gold = {searched: frozenset({'g'}), unsearched: frozenset({'g'}), unlabeled: frozenset()}
+
+    found = cp_pairs(computations, {s: s for s in gold}, gold)
+
+    self.assertEqual(found, {searched: (0.75, 0.5, True), unsearched: (0.0, 0.0, False)})
+
+
+class ContextLengthTest(unittest.TestCase):
+  def test_parts_split_at_40k_and_160k_tokens_with_the_rates_of_wrong_decisions(self) -> None:
+    tokens = {'short': 39_999, 'middle': 40_000, 'long': 160_000}
+    supported = {'short': True, 'middle': False, 'long': True}
+    verdicts = {
+      ('sc', 1): {('short', 'f1'): True, ('short', 'f2'): False, ('middle', 'f1'): True, ('long', 'f1'): True}
+    }
+
+    rows = {row['part']: row for row in length_rows(verdicts, supported, tokens)}
+
+    self.assertEqual([rows[part]['claims'] for part in rows], [2, 1, 1])
+    self.assertEqual((rows['below 40k']['false_negative_rate'], rows['below 40k']['false_positive_rate']), (0.5, None))
+    self.assertEqual((rows['40k–160k']['unsupported'], rows['40k–160k']['false_positive_rate']), (1, 1.0))

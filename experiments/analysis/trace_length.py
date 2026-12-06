@@ -13,7 +13,7 @@ from analysis.retest import agreement
 from analysis.runs import JudgeRun, finished_runs, judge_runs, load_attempts, rounded
 from config import Configuration
 
-ARMS = ('main', 'wt', 'deepeval', 'agentevals', 'openevals')
+ARMS = ('main', 'wt', 'deepeval', 'agentevals', 'openevals', 'promptfoo', 'strands')
 PARTS = ('short', 'medium', 'long')
 
 

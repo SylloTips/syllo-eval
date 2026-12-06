@@ -17,11 +17,18 @@ from agentevals_baseline import AgentEvalsTrajectoryAccuracy
 from analysis.runs import JudgeRun, finished_runs, judge_runs, load_attempts, require_judge_outcome, rounded
 from config import Configuration
 from openevals_baseline import OpenEvalsPlanAdherence
+from strands_baseline import StrandsGoalSuccess
 
-ARMS = ('main', 'wt', 'agentevals', 'openevals')
+ARMS = ('main', 'wt', 'agentevals', 'openevals', 'strands')
 PC_METRICS = frozenset(
   metric.metric_name
-  for metric in (PlanCorrectnessJudgeMetric, PlanCorrectnessWT, AgentEvalsTrajectoryAccuracy, OpenEvalsPlanAdherence)
+  for metric in (
+    PlanCorrectnessJudgeMetric,
+    PlanCorrectnessWT,
+    AgentEvalsTrajectoryAccuracy,
+    OpenEvalsPlanAdherence,
+    StrandsGoalSuccess,
+  )
 )
 COLUMNS = ('trajectories', 'rewarded', 'pc_auroc', 'matching_auroc', 'deviating', 'deviating_pc', 'deviating_matching')
 
