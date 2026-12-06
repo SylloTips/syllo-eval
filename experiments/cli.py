@@ -41,6 +41,7 @@ from analysis import (
   answers,
   attribution,
   context_length,
+  costs,
   known_order,
   labels,
   plans,
@@ -165,6 +166,12 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     labels.table,
     labels.ARMS,
     'CP against gold-label CP and CR against set recall: Pearson r, Spearman ρ and the mean absolute gap.',
+  ),
+  'costs': (
+    partial(costs.costs, stores_dir=DEFAULT_OUTPUTS),
+    costs.table,
+    costs.ARMS,
+    'RQ3 Cost and latency: judge calls, tokens and cost as designed and as paid, and the latency of each question.',
   ),
   'context-length': (
     context_length.context_length,
@@ -507,6 +514,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 async def _analyze(args: argparse.Namespace) -> int:
   compute, table, *_ = _ANALYSES[args.analysis]
   config = load_config(args.config_dir)
+  if args.analysis == 'costs':
+    compute = partial(compute, prices=config.models.judge.prices)
   load_environment()
   try:
     async with open_database(Settings()) as db_manager:

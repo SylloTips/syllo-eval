@@ -29,6 +29,14 @@ class ModelRef(_ConfigModel):
   label: str = Field(min_length=1)
 
 
+class JudgePrices(_ConfigModel):
+  """US$ per million tokens; cache creation tokens are billed as input."""
+
+  input: float = Field(ge=0)
+  cached_input: float = Field(ge=0)
+  output: float = Field(ge=0)
+
+
 class JudgeConfig(_ConfigModel):
   provider: Literal['gemini']
   model: str = Field(min_length=1)
@@ -41,6 +49,8 @@ class JudgeConfig(_ConfigModel):
   max_concurrent_requests: int = Field(ge=1)
   # Output tokens the judge model can return in one response; it caps the budget of a single-call ablation.
   output_token_limit: int = Field(gt=0)
+  # Prices the judge's usage in `syllo-exp analyze costs`.
+  prices: JudgePrices | None = None
 
 
 class EmbeddingConfig(_ConfigModel):

@@ -35,6 +35,12 @@ judge:
   # Every Gemini Flash release so far returns at most 65,536 output tokens. A single-call ablation asks for the
   # per-item call's budget per item, capped at this limit.
   output_token_limit: 65536
+  # List prices of the campaign, in US$ per million tokens, which `syllo-exp analyze costs` uses. Set the prices of
+  # another date to price the same usage then.
+  prices:
+    input: 0.75
+    cached_input: 0.075
+    output: 3.75
 
 # Embedding options for ERB and WixQA datasets. We rely on Cohere Embed 5 Fast in an Azure AI Foundry deployment.
 # In indexing, we embed each document with one vector. In search, also embed in the agents' search queries.

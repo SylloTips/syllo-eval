@@ -990,6 +990,13 @@ write.
   decisions against the retrieval of the fact's gold document: Cohen's κ, the false-positive rate (unsupported facts
   accepted) and the false-negative rate (supported facts rejected), with the share of unsupported facts. Every arm must
   decide every fact the single-call judge decided.
+- `costs` (RQ3 Cost; `--arms`: any) prices the judge usage of each reported run's latest attempts at
+  `judge.prices` in `configs/models.yaml`. Designed cost prices every unit's `judge_usage` as if no verdict were
+  reused; paid cost subtracts the verdicts a configuration reused from an earlier one, read from
+  `outputs/judge_verdicts.sqlite`, `outputs/openevals_verdicts.sqlite` and `outputs/promptfoo_verdicts.sqlite`.
+  Rows give calls and tokens per judged question for each metric, per question for all metrics together, and the
+  latency of the chain's first run over the most metrics, per configuration and pooled over each benchmark's
+  reported configurations.
 
 ## Verification
 

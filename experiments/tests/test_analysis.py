@@ -24,6 +24,7 @@ from pathlib import Path
 from agentevals_baseline import AgentEvalsTrajectoryAccuracy
 from analysis import attribution, plans, relevance, trace_length
 from analysis.context_length import length_rows
+from analysis.costs import subtract_reused
 from analysis.known_order import order_rows
 from analysis.labels import cp_pairs
 from analysis.power import RESAMPLES, SEED, bootstrap_p_value, holm, power_rows
@@ -637,3 +638,18 @@ class ContextLengthTest(unittest.TestCase):
     self.assertEqual([rows[part]['claims'] for part in rows], [2, 1, 1])
     self.assertEqual((rows['below 40k']['false_negative_rate'], rows['below 40k']['false_positive_rate']), (0.5, None))
     self.assertEqual((rows['40k–160k']['unsupported'], rows['40k–160k']['false_positive_rate']), (1, 1.0))
+
+
+class CostsTest(unittest.TestCase):
+  def test_a_verdict_reused_from_an_earlier_configuration_is_subtracted_once(self) -> None:
+    store = PromptfooContextRelevance.metric_name
+    later = START + timedelta(hours=1)
+    units: list[dict[str, Any]] = [
+      {'key': ('erb/react/gpt', 'promptfoo', 1), 'store': store, 'start': START, 'ids': ['x'], 'paid': 1.0},
+      {'key': ('erb/odr/gpt', 'promptfoo', 1), 'store': store, 'start': later, 'ids': ['x', 'y'], 'paid': 3.0},
+      {'key': ('erb/odr/gpt', 'promptfoo', 1), 'store': store, 'start': later, 'ids': ['x'], 'paid': 0.0},
+    ]
+
+    subtract_reused(units, {store: {'x': 1.0, 'y': 2.0}})
+
+    self.assertEqual([unit['paid'] for unit in units], [1.0, 2.0, 0.0])
