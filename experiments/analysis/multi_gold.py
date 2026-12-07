@@ -124,15 +124,18 @@ def contextual_precision(relevant: Sequence[bool]) -> float:
 
 def _judge_row(inputs: Inputs, judge: str, n: str, prices: JudgePrices) -> dict[str, Any]:
   usable = accepted_golds = golds_seen = accepted_others = others = 0
-  errors, judge_cp, label_cp = [], [], []
+  errors, judge_cp, label_cp, recalls = [], [], [], []
   thirds = [[0, 0] for _ in THIRDS]
   for question, entry in inputs.questions.items():
     found = verdicts(inputs, judge, question, n)
     if found is None:
+      recalls.append(0.0)
       continue
     usable += 1
     golds = set(gold_slots(inputs, question, n))
-    accepted_golds += sum(found[slot] for slot in golds)
+    hits = sum(found[slot] for slot in golds)
+    accepted_golds += hits
+    recalls.append(hits / len(golds))
     golds_seen += len(golds)
     accepted_others += sum(1 for slot, verdict in enumerate(found) if verdict and slot not in golds)
     others += len(found) - len(golds)
@@ -149,11 +152,12 @@ def _judge_row(inputs: Inputs, judge: str, n: str, prices: JudgePrices) -> dict[
     if judge == 'per-document'
     else [(judge, question, n) for question in inputs.questions]
   )
-  paid = [inputs.units[key] for key in keys if inputs.units[key]['paid'] == '1']
+  units = [inputs.units[key] for key in keys]
+  paid = [unit for unit in units if unit['paid'] == '1']
   seconds = [float(unit['latency']) for unit in paid]
-  usage = [
-    {field: int(unit[field] or 0) for field in ('input_tokens', 'cached_input_tokens', 'output_tokens')}
-    for unit in paid
+  unit_costs = [
+    price({field: int(unit[field] or 0) for field in ('input_tokens', 'cached_input_tokens', 'output_tokens')}, prices)
+    for unit in units
   ]
   return {
     'kind': 'judge',
@@ -163,6 +167,7 @@ def _judge_row(inputs: Inputs, judge: str, n: str, prices: JudgePrices) -> dict[
     'questions': len(inputs.questions),
     'golds_accepted': accepted_golds,
     'golds': golds_seen,
+    'mean_gold_recall': statistics.fmean(recalls),
     'others_accepted': accepted_others,
     'others': others,
     'judge_cp': statistics.fmean(judge_cp),
@@ -171,7 +176,8 @@ def _judge_row(inputs: Inputs, judge: str, n: str, prices: JudgePrices) -> dict[
     'cp_bias': statistics.fmean(errors),
     'thirds': {name: third for name, third in zip(THIRDS, thirds)},
     'calls': len(paid),
-    'cost': sum(price(found, prices) for found in usage),
+    'cost': sum(cost for cost, unit in zip(unit_costs, units) if unit['paid'] == '1'),
+    'designed_cost': sum(unit_costs),
     'seconds_mean': statistics.fmean(seconds),
     'seconds_max': max(seconds),
   }
@@ -243,7 +249,8 @@ def multi_gold(*, inputs_dir: Path, prices: JudgePrices | None) -> list[dict[str
 
 def table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
   lines = [
-    '| Comparison | Questions | Mean difference | 95% CI | Higher / same / lower | Sign p | Leave one out |',
+    '| Comparison | Questions | Difference (points) | 95% CI (points) | Higher / same / lower | Sign p | '
+    'Leave one out (points) |',
     '|---|--:|--:|---|---|--:|---|',
   ]
   for row in rows:
@@ -251,22 +258,25 @@ def table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
       low, high = row['ci']
       first, last = row['leave_one_out']
       lines.append(
-        f'| {row["comparison"]} | {row["questions"]} | {row["mean_difference"]:+.4f} | [{low:+.4f}, {high:+.4f}] | '
-        f'{row["wins"]} / {row["ties"]} / {row["losses"]} | {rounded(row["sign_p"])} | {first:+.4f} to {last:+.4f} |'
+        f'| {row["comparison"]} | {row["questions"]} | {100 * row["mean_difference"]:+.1f} | '
+        f'[{100 * low:+.1f}, {100 * high:+.1f}] | {row["wins"]} / {row["ties"]} / {row["losses"]} | '
+        f'{rounded(row["sign_p"])} | {100 * first:+.1f} to {100 * last:+.1f} |'
       )
   lines += [
     '',
-    '| Judge | n | Usable | Golds | Others accepted | Judge CP | Label CP | By third | Calls | $ | s mean / max |',
-    '|---|--:|--:|--:|--:|--:|--:|---|--:|--:|---|',
+    '| Judge | n | Usable | End-to-end recall | Golds on usable lists | Others accepted | Judge CP | Label CP | '
+    'By third | Paid calls | $ paid | $/question paid | $/question designed | s mean / max |',
+    '|---|--:|--:|--:|--:|--:|--:|--:|---|--:|--:|--:|--:|---|',
   ]
   for row in rows:
     if row['kind'] == 'judge':
       thirds = ' · '.join(f'{hits}/{total}' for hits, total in row['thirds'].values())
       lines.append(
-        f'| {row["judge"]} | {row["n"]} | {row["usable"]}/{row["questions"]} | '
+        f'| {row["judge"]} | {row["n"]} | {row["usable"]}/{row["questions"]} | {row["mean_gold_recall"]:.1%} | '
         f'{row["golds_accepted"]}/{row["golds"]} | {row["others_accepted"]}/{row["others"]} | '
         f'{rounded(row["judge_cp"])} | {rounded(row["label_cp"])} | '
-        f'{thirds} | {row["calls"]} | {row["cost"]:.2f} | {row["seconds_mean"]:.1f} / {row["seconds_max"]:.1f} |'
+        f'{thirds} | {row["calls"]} | {row["cost"]:.2f} | {row["cost"] / row["questions"]:.2f} | '
+        f'{row["designed_cost"] / row["questions"]:.2f} | {row["seconds_mean"]:.1f} / {row["seconds_max"]:.1f} |'
       )
   for row in rows:
     if row['kind'] == 'labels':

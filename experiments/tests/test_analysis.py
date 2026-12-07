@@ -34,7 +34,7 @@ from analysis.retest import retest_rows
 from analysis.runs import judge_runs, latest_attempts, reportable_runs, rounded
 from analysis.scores import LABELS, question_scores
 from analysis.scores import summary as score_summary
-from config import Configuration
+from config import Configuration, JudgePrices
 from openevals_baseline import (
   OpenEvalsCorrectness,
   OpenEvalsGoldClaimsGroundedness,
@@ -674,6 +674,27 @@ class SignificanceTest(unittest.TestCase):
 
 
 class MultiGoldTest(unittest.TestCase):
+  def test_end_to_end_recall_averages_questions_and_counts_failed_lists_as_zero(self) -> None:
+    questions = {
+      'q1': {'lists': {'2': ['g', 'd']}, 'gold_ids': ['g']},
+      'q2': {'lists': {'2': ['a', 'b']}, 'gold_ids': ['a', 'b']},
+      'q3': {'lists': {'2': ['g', 'd']}, 'gold_ids': ['g']},
+    }
+    usage = {'input_tokens': '1000000', 'cached_input_tokens': '0', 'output_tokens': '0', 'latency': '1'}
+    units = {
+      ('deepeval', q, '2'): usage | {'status': status, 'verdicts': verdicts, 'paid': paid}
+      for q, status, verdicts, paid in [
+        ('q1', 'COMPLETED', '10', '1'),
+        ('q2', 'COMPLETED', '10', '0'),
+        ('q3', 'FAILED', '', '1'),
+      ]
+    }
+    inputs = multi_gold.Inputs(questions, units, frozenset(), [], [], [])
+    result = multi_gold._judge_row(inputs, 'deepeval', '2', JudgePrices(input=1, cached_input=0, output=0))
+    self.assertEqual(result['mean_gold_recall'], 0.5)
+    self.assertEqual((result['usable'], result['golds_accepted'], result['golds']), (2, 2, 3))
+    self.assertEqual((result['cost'], result['designed_cost']), (2, 3))
+
   def test_a_list_judge_is_usable_only_with_one_verdict_per_document(self) -> None:
     inputs = multi_gold.Inputs(
       questions={'q': {'id': 'q', 'gold_ids': ['g'], 'lists': {'2': ['d', 'g']}}},

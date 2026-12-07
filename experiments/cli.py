@@ -583,13 +583,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 async def _analyze(args: argparse.Namespace) -> int:
   compute, table, *_ = _ANALYSES[args.analysis]
   config = load_config(args.config_dir)
-  if args.analysis in ('costs', 'multi-gold'):
-    compute = partial(compute, prices=config.models.judge.prices)
-  load_environment()
   try:
     if args.analysis == 'multi-gold':
-      rows = compute()
+      rows = compute(prices=config.models.judge.prices)
     else:
+      if args.analysis == 'costs':
+        compute = partial(compute, prices=config.models.judge.prices)
+      load_environment()
       async with open_database(Settings()) as db_manager:
         rows = await compute(db_manager, config.configurations, args.arms)
   except (ValueError, PersistenceError, psycopg.Error) as error:

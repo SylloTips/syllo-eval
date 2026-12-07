@@ -1055,9 +1055,10 @@ write.
 - `multi-gold` (RQ3 Multi-gold retrieval; no `--arms`, no database) reads the frozen lists and verdicts in
   [`rq3/multi-gold/`](rq3/multi-gold/README.md) and gives, per judge and list size, the usable lists, golds and
   non-golds accepted, CP from the verdicts against CP from the labels, gold recall by third of the list, and the paid
-  calls with their cost at `judge.prices` and latency. Its paired comparisons of per-question gold recall (10,000
-  resamples over questions, a sign test, and each question left out once) and its summary of the gold review, the
-  blind labels and DeepEval's accepted distractors reproduce the published run.
+  calls with latency and designed and paid cost at `judge.prices`. End-to-end gold recall averages over all 41
+  questions, with zero recall for a failed list. Its paired comparisons of per-question gold recall (10,000 resamples
+  over questions, a sign test, and each question left out once) and its summary of the gold review, the blind labels
+  and DeepEval's accepted distractors reproduce the published run.
 
 ## Verification
 
