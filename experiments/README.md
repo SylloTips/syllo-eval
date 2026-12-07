@@ -923,16 +923,30 @@ poetry run syllo-exp input-growth analyze --benchmark wixqa
   - Per-document verdicts go through the main arm's verdict store (`--verdict-store`), so verdicts the campaign
     already holds are reused, with their usage.
   - It appends one line per unit to `<benchmark>-results.jsonl` and skips units that completed or failed with an
-    outcome of the judge, so it resumes.
+    outcome of the judge, so it resumes. A list verdict belongs to the exact ordered document IDs. Rebuilding the
+    pool allows changed lists to be scored again under the same benchmark and list size.
   - `--sizes` limits the lists judged; `--max-concurrent-requests` overrides the judge's concurrency.
 - **Analyze** reports, per framework, size and cohort (and all cohorts):
   - sensitivity on gold documents, specificity on negatives, and balanced accuracy with a 95% CI from a question
     bootstrap (10,000 resamples, seed 0);
+  - completed-list balanced accuracy, completed lists and usable verdicts;
   - the share of lists whose CP equals the label CP, and the mean absolute error;
   - for SC and DeepEval, the share of decisions that agree with the per-document verdicts.
 
   A failed list counts every decision as wrong and has no CP. The rows go to
   `outputs/analysis/input-growth-<benchmark>.json`.
+
+Pass the original judge outputs to `input-growth analyze --archive FILE [FILE ...]` to reproduce a historical run.
+The ordered IDs and gold flags in the original records identify the lists. Use `--output FILE` to save each run
+separately. For the preliminary results use the `all` cohort. With multiple list sizes, `n=all` pools the decisions
+and resamples all lists of a question together.
+
+| Historical run | Files under `outputs/rq3-input-growth/` | List sizes |
+|---|---|---|
+| WixQA pilot | `pilot-results.jsonl` | All |
+| WixQA full run | `pilot-results.jsonl`, `n80-results.jsonl`, `perdoc-results.jsonl` | `--sizes 80` |
+| ERB pilot (~500k tokens) | `erb/erb-results.jsonl` | All |
+| ERB stress test (~800k tokens) | `erb-800k/results.jsonl`, `erb-800k/results-deepeval.jsonl` | All |
 
 ## Analysis
 

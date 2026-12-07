@@ -474,6 +474,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     if step == 'build':
       command.add_argument('--data-dir', type=Path, default=DATA_DIR, help='Folder of the converted benchmarks.')
+    if step in ('judge', 'analyze'):
+      command.add_argument('--sizes', nargs='+', type=_positive_int, help='List sizes to include (default: all).')
     if step == 'judge':
       command.add_argument(
         '--frameworks',
@@ -491,9 +493,11 @@ def build_parser() -> argparse.ArgumentParser:
       command.add_argument(
         '--max-concurrent-requests', type=_positive_int, help="Judge calls at once (default: the judge config's)."
       )
+    if step == 'analyze':
       command.add_argument(
-        '--sizes', nargs='+', type=_positive_int, help="List sizes to judge (default: the config's)."
+        '--archive', type=Path, nargs='+', help='Original results JSONL files from one historical run.'
       )
+      command.add_argument('--output', type=Path, help='JSON file of the rows (default: outputs/analysis).')
 
   analyze = commands.add_parser('analyze', help='Compute a results table from the stored judge runs (read-only).')
   analyses = analyze.add_subparsers(dest='analysis', required=True)
@@ -576,6 +580,8 @@ def main(argv: Sequence[str] | None = None) -> int:
   elif args.command == 'analyze':
     return asyncio.run(_analyze(args))
   elif args.command == 'input-growth':
+    if args.step == 'analyze':
+      return _analyze_input_growth(args)
     return asyncio.run(_input_growth(args))
   return 0
 
@@ -631,29 +637,43 @@ async def _input_growth(args: argparse.Namespace) -> int:
     screened = sum(question['screened'] for question in questions)
     print(f'{args.benchmark}: {len(questions)} questions, {screened} documents screened; written to {questions_file}')
     return 0
-  questions = json.loads(questions_file.read_text())
-  if args.step == 'judge':
-    judge_config = config.models.judge
-    if args.max_concurrent_requests:
-      judge_config = judge_config.model_copy(update={'max_concurrent_requests': args.max_concurrent_requests})
-    unknown = sorted(set(args.sizes or ()) - set(growth_config.sizes))
-    if unknown:
-      print(f'Not list sizes of {args.benchmark} in configs/input_growth.yaml: {unknown}', file=sys.stderr)
-      return 2
-    judged = await input_growth.judge(
-      questions,
-      args.sizes or growth_config.sizes,
-      args.frameworks,
-      results_file,
-      judge_config,
-      GeminiJudgeSettings(),
-      args.verdict_store,
-    )
-    print(f'{args.benchmark}: {judged} units judged; written to {results_file}')
-    return 0
-  records = [json.loads(line) for line in results_file.read_text().splitlines()]
-  rows = growth.rows(questions, records, growth_config.sizes)
-  output = DEFAULT_OUTPUTS / 'analysis' / f'input-growth-{args.benchmark}.json'
+  judge_config = config.models.judge
+  if args.max_concurrent_requests:
+    judge_config = judge_config.model_copy(update={'max_concurrent_requests': args.max_concurrent_requests})
+  unknown = sorted(set(args.sizes or ()) - set(growth_config.sizes))
+  if unknown:
+    print(f'Not list sizes of {args.benchmark} in configs/input_growth.yaml: {unknown}', file=sys.stderr)
+    return 2
+  judged = await input_growth.judge(
+    json.loads(questions_file.read_text()),
+    args.sizes or growth_config.sizes,
+    args.frameworks,
+    results_file,
+    judge_config,
+    GeminiJudgeSettings(),
+    args.verdict_store,
+  )
+  print(f'{args.benchmark}: {judged} units judged; written to {results_file}')
+  return 0
+
+
+def _analyze_input_growth(args: argparse.Namespace) -> int:
+  results = args.archive or [args.output_dir / f'{args.benchmark}-results.jsonl']
+  try:
+    records = [json.loads(line) for path in results for line in path.read_text().splitlines()]
+    if args.archive:
+      rows = growth.archived_rows(records, args.sizes or ())
+    else:
+      configured_sizes = load_config(args.config_dir).input_growth[args.benchmark].sizes
+      sizes = args.sizes or configured_sizes
+      if unknown := sorted(set(sizes) - set(configured_sizes)):
+        raise ValueError(f'not list sizes of {args.benchmark} in configs/input_growth.yaml: {unknown}')
+      questions = json.loads((args.output_dir / f'{args.benchmark}.json').read_text())
+      rows = growth.rows(questions, records, sizes)
+  except (OSError, ValueError) as error:
+    print(f'input-growth analyze: failed: {error}', file=sys.stderr)
+    return 1
+  output = args.output or DEFAULT_OUTPUTS / 'analysis' / f'input-growth-{args.benchmark}.json'
   output.parent.mkdir(parents=True, exist_ok=True)
   output.write_text(json.dumps(rows, indent=2) + '\n')
   print('\n'.join(growth.table(rows)))

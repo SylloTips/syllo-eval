@@ -232,12 +232,9 @@ def lists(question: Mapping[str, Any], sizes: Sequence[int]) -> Iterator[tuple[i
       yield n, documents
 
 
-def judged_documents(question: Mapping[str, Any]) -> list[dict[str, Any]]:
-  return question['pool'] if question['cohort'] == 'absent' else [question['gold'], *question['pool']]
-
-
-def record_key(record: Mapping[str, Any]) -> tuple[str, str, Any]:
-  return record['framework'], record['sample_id'], record.get('doc_id', record.get('n'))
+def record_key(record: Mapping[str, Any]) -> tuple[str, str, str | tuple[str, ...]]:
+  unit = tuple(record['doc_ids']) if 'doc_ids' in record else record['doc_id']
+  return record['framework'], record['sample_id'], unit
 
 
 async def judge(
@@ -260,7 +257,8 @@ async def judge(
     base = {'sample_id': question['sample_id'], 'cohort': question['cohort']}
     for framework in frameworks:
       if framework == 'syllo-eval':
-        for document in judged_documents(question):
+        documents_by_id = {document['id']: document for _, items in lists(question, sizes) for document in items}
+        for document in documents_by_id.values():
           record = base | {'framework': framework, 'doc_id': document['id'], 'gold': document is question['gold']}
           tasks.append((question, record, [document]))
       else:

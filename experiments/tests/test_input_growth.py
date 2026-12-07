@@ -1,6 +1,6 @@
 import unittest
 
-from analysis.growth import rows
+from analysis.growth import archived_rows, rows
 from input_growth import lists
 
 
@@ -14,6 +14,7 @@ def record(sample_id: str, status: str, verdicts: list[bool] | None) -> dict:
     'framework': 'deepeval',
     'sample_id': sample_id,
     'n': 3,
+    'doc_ids': ['d0', 'd1', 'g'] if sample_id == 'last' else ['d0', 'd1', 'd2'],
     'status': status,
     'failure': failure,
     'verdicts': verdicts,
@@ -40,3 +41,27 @@ class InputGrowthTest(unittest.TestCase):
     self.assertEqual((row['sensitivity'], row['specificity'], row['failed']), (1.0, 0.2, {'misaligned': 1}))
     self.assertAlmostEqual(row['balanced_accuracy'], 0.6)
     self.assertEqual((row['cp_over'], row['cp_under'], row['agreement']), (1, 0, None))
+
+  def test_a_verdict_for_a_rebuilt_list_is_not_reused(self) -> None:
+    rebuilt = question('last')
+    rebuilt['pool'] = [{'id': 'new'}, *rebuilt['pool'][1:]]
+    previous = record('last', 'COMPLETED', [False, False, True])
+    self.assertEqual(rows([rebuilt], [previous], [3]), [])
+    updated = previous | {'doc_ids': ['new', 'd1', 'g'], 'verdicts': [True, False, True]}
+    [row] = [row for row in rows([rebuilt], [previous, updated], [3]) if row['cohort'] == 'all']
+    self.assertEqual(row['balanced_accuracy'], 0.75)
+
+  def test_archived_lists_pool_sizes_and_count_completed_verdicts(self) -> None:
+    gold = {'framework': 'syllo-eval', 'sample_id': 'last', 'doc_id': 'g', 'gold': True}
+    scored = record('last', 'COMPLETED', [False, False, True]) | {'cohort': 'last'}
+    failed = scored | {'doc_ids': ['d0', 'g'], 'n': 2, 'status': 'FAILED', 'failure': 'misaligned', 'verdicts': None}
+    recovered = archived_rows([gold, scored, failed])
+    [row] = [row for row in recovered if row['framework'] == 'deepeval' and row['n'] == row['cohort'] == 'all']
+    self.assertAlmostEqual(row['balanced_accuracy'], 7 / 12)
+    self.assertEqual(row['ci'], [row['balanced_accuracy']] * 2)
+    self.assertEqual(row['completed_balanced_accuracy'], 1.0)
+    self.assertEqual((row['lists'], row['complete_lists'], row['verdicts'], row['usable_verdicts']), (2, 1, 5, 3))
+
+    misordered = scored | {'framework': 'syllo-eval-sc', 'doc_ids': ['d0', 'g', 'd1']}
+    with self.assertRaisesRegex(ValueError, 'inconsistent archived list'):
+      archived_rows([gold, scored, misordered])
