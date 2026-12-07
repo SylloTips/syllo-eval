@@ -1009,7 +1009,8 @@ write.
   benchmark, arm and repetition by their `scores` (Table 3) for AC, CP, `Gold CP`, CR, R, `R on CR` and NDCG@10, each
   with its number of questions. Kendall τ-b compares each ranking with its reference from *RQ2 references*: CP's with
   `Gold CP`'s and NDCG@10's, CR's with R's and with `R on CR`'s. Tied scores share a rank. A configuration without a
-  run, or without scores for the metric, shows –, and leaves the metric and its reference without τ.
+  run, or without scores for the metric, shows –, and leaves the metric and its reference without τ. The
+  six-configuration τ-b is descriptive.
 - `power` (RQ2 Discriminative power; `--arms`: `main`, `sc`, `deepeval`, `openevals`, `promptfoo`, `strands`) gives, for each benchmark, arm,
   repetition and metric of `rankings`, the share of the 15 pairs of the six configurations whose scores differ
   significantly, as METHODOLOGY's *RQ2 references* define it: a paired bootstrap of each pair's per-question
@@ -1026,7 +1027,8 @@ write.
   at f = 0, 0.25 and 0.5, Kendall τ-b against the known order f = 0 ≻ 0.25 ≻ 0.5, and the relative drop from f = 0 to
   f = 0.5, which compares how much the retrieval metrics and AC fall. R and NDCG@10 check that the swap took effect:
   below τ-b = 1, the degraded runs must be collected again. They are read on every question of the collection run,
-  not only on those the judge run completed, so the check does not depend on the judge's coverage.
+  not only on those the judge run completed, so the check does not depend on the judge's coverage. The three-point τ-b
+  and relative drops have no intervals or tests.
 - `trace-length` (RQ3 Trace length; `--arms`: `main`, `wt`, `deepeval`, `agentevals`, `openevals`, `promptfoo`,
   `strands`) splits the 180
   annotated ERB answers and the τ²-bench trajectories into three parts of equal size by the input tokens of their WT
@@ -1040,7 +1042,8 @@ write.
   with CP's formula, the gold documents being the relevant ones; CR with set recall (WixQA's CR on the Orbitals
   claims). Per configuration, and as the mean of the six, it gives Pearson's r, Spearman's ρ and the mean absolute
   gap on the questions with retrieval and, in brackets, on all questions, where a question without retrieval scores 0
-  on both. Questions without gold documents are left out of CP.
+  on both. Quote the retrieval-only values for agreement. Shared zero pairs can inflate the bracketed correlations.
+  Questions without gold documents are left out of CP.
 - `context-length` (RQ3 Fact support as context grows; `--arms`: `main`, `sc`, `deepeval`, `openevals`, `promptfoo`)
   splits the ERB traces the single-call judge scored by its input tokens (`judge_usage.input_tokens` of its contextual
   recall unit): below 40k, 40k–160k and above 160k. On the facts of those traces, it gives each arm's `attribution`

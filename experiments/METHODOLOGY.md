@@ -629,6 +629,11 @@ rules and result metadata stay those of the compared metric.
   score statistics, which pool every computation and so weigh questions by their number of searches.
 - **Pairing:** a pair's bootstrap uses the questions both configurations scored, and their count is reported.
   Rankings order the configuration scores, each over its own questions.
+- **Between-judge tests** (`significance`) use 10,000 paired bootstrap resamples of questions or τ²-bench tasks.
+  The 2.5th and 97.5th percentiles of the uncentered differences give the pointwise 95% interval. For the two-sided
+  p-value, count differences at or below zero and at or above zero. With B defined resamples and m the smaller count,
+  p = min(1, 2(m + 1)/(B + 1)). Apply Holm within each block across the selected arms, apart from rows marked raw.
+  The separate `power` analysis uses the centered test described under *RQ2 references*.
 - **Sensitivity analyses**, reported next to the primary results:
   - R and CR per search, averaged over a question's searches;
   - CP and NDCG@10 from the first search only.
@@ -660,7 +665,9 @@ rules and result metadata stay those of the compared metric.
 - AC is ranked against human grades on the annotated questions, CP against gold-label CP and NDCG@10, and CR against
   set recall. Gold-label CP is CP's formula with the gold documents as the relevant ones, on NDCG@10's questions.
 - **Kendall τ-b** compares the rankings of the six configurations: ReAct, smolagents and the deep agent, each with
-  both models.
+  both models. Report τ-b descriptively. For label agreement, quote r and ρ on questions with retrieval.
+  The bracketed all-question values include a (0, 0) pair for each question without retrieval. Those shared zeros
+  can raise both correlations even when the judge disagrees on the retrieved evidence.
 - **Discriminative power:**
   - It is the share of the 15 configuration pairs that differ significantly.
   - Significance uses a two-sided paired bootstrap over questions (B = 10,000): the pair's per-question differences,
@@ -669,6 +676,8 @@ rules and result metadata stay those of the compared metric.
     p < 0.05.
   - It is also computed for the human grades, R, gold-label CP and NDCG@10, and for AC on the annotated questions.
 - **Known order:** ReAct/GPT on ERB with f = 0 ≻ 0.25 ≻ 0.5, checked with R and NDCG@10.
+  With three distinct scores, τ-b can take only −1, −⅓, ⅓ or 1. Ties change the possible values. The reported τ-b
+  and relative score drops are descriptive point estimates without intervals or significance tests.
 
 ## RQ3 constructions
 

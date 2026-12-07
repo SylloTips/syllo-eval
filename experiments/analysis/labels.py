@@ -163,6 +163,8 @@ async def label_agreement(
 
 def table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
   lines = [
+    'Agreement uses questions with retrieval. Parentheses include (0, 0) pairs for questions without retrieval.',
+    '',
     '| Benchmark | Measure | Arm | Rep | Configuration | Questions | r | ρ | Mean gap |',
     '|---|---|---|--:|---|--:|--:|--:|--:|',
   ]
