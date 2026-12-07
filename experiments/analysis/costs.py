@@ -3,6 +3,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
+from math import fsum
 from pathlib import Path
 from statistics import mean, median
 from typing import Any
@@ -72,7 +73,6 @@ async def costs(
 ) -> list[dict[str, Any]]:
   if prices is None:
     raise ValueError('configs/models.yaml gives the judge no prices')
-  stored = {metric: store_costs(stores_dir / name, prices) for metric, name in STORES.items()}
   runs = await finished_runs(db_manager)
   starts = {run.id: run.start_time for run in runs}
   units: list[dict[str, Any]] = []
@@ -123,6 +123,9 @@ async def costs(
         unit['ids'] = _response_ids(metadata)
         unit['start'] = starts[run_of[computation.evaluation_run_sample_id]]
       units.append(unit)
+  stored = {
+    metric: store_costs(stores_dir / STORES[metric], prices) for metric in {u['store'] for u in units if u['ids']}
+  }
   subtract_reused(units, stored)
   return cost_rows(units, questions, latencies)
 
@@ -222,4 +225,30 @@ def table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
         f'{row["output_tokens"] / count / 1e3:.2f} | {row["designed"] / count:.4f} | {row["designed"]:.2f} | '
         f'{row["paid"]:.2f} | ' + ' | '.join(latency) + ' |'
       )
+  lines += [
+    '',
+    '| CP reuse (latest attempts) | Arm | Rep | Designed $ | Paid $ | Saved | Designed $/judged q | Paid $/judged q |',
+    '|---|---|--:|--:|--:|--:|--:|--:|',
+  ]
+  totals: defaultdict[tuple[str, int], list[Mapping[str, Any]]] = defaultdict(list)
+  for row in rows:
+    if not row['configuration'].endswith('/reported'):
+      continue
+    arm, repetition = row['arm'], row['repetition']
+    if row['metric'] == 'all':
+      totals[(arm, repetition)].append(row)
+    if row['metric'] == 'CP' and row['designed'] != row['paid']:
+      designed, paid, judged = row['designed'], row['paid'], row['judged']
+      lines.append(
+        f'| {row["benchmark"]} | {arm} | {repetition} | {designed:.2f} | {paid:.2f} | {1 - paid / designed:.0%} | '
+        f'{designed / judged:.4f} | {paid / judged:.4f} |'
+      )
+  lines += [
+    '',
+    '| All reported benchmarks | Rep | Designed $ | Paid $ |',
+    '|---|--:|--:|--:|',
+  ]
+  for (arm, repetition), found in sorted(totals.items()):
+    designed, paid = (fsum(row[field] for row in found) for field in ('designed', 'paid'))
+    lines.append(f'| {arm} | {repetition} | {designed:.2f} | {paid:.2f} |')
   return lines

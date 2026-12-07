@@ -1035,11 +1035,12 @@ write.
   decide every fact the single-call judge decided.
 - `costs` (RQ3 Cost; `--arms`: any) prices the judge usage of each reported run's latest attempts at
   `judge.prices` in `configs/models.yaml`. Designed cost prices every unit's `judge_usage` as if no verdict were
-  reused; paid cost subtracts the verdicts a configuration reused from an earlier one, read from
+  reused. Paid cost subtracts the verdicts a configuration reused from an earlier one, read from
   `outputs/judge_verdicts.sqlite`, `outputs/openevals_verdicts.sqlite` and `outputs/promptfoo_verdicts.sqlite`.
   Rows give calls and tokens per judged question for each metric, per question for all metrics together, and the
   latency of the chain's first run over the most metrics, per configuration and pooled over each benchmark's
-  reported configurations.
+  reported configurations. The CP reuse table uses the latest attempts and shows US dollars per judged question.
+  The all-benchmark totals sum full-precision costs before rounding.
 - `significance` (no `--arms`: each block compares every arm that scored it) runs paired bootstrap tests (10,000
   resamples, seed 0, percentile intervals, two-sided p) over questions, τ²-bench tasks or traces: RQ1 κ and acceptance
   differences per task (relevance on ERB and WixQA, fact support on ERB), on all facts and on judged facts only, with
