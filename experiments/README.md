@@ -1072,9 +1072,10 @@ write.
   [`rq3/multi-gold/`](rq3/multi-gold/README.md) and gives, per judge and list size, the usable lists, golds and
   non-golds accepted, CP from the verdicts against CP from the labels, gold recall by third of the list, and the paid
   calls with latency and designed and paid cost at `judge.prices`. End-to-end gold recall averages over all 41
-  questions, with zero recall for a failed list. Its paired comparisons of per-question gold recall (10,000 resamples
-  over questions, a sign test, and each question left out once) and its summary of the gold review, the blind labels
-  and DeepEval's accepted distractors reproduce the published run.
+  questions, with zero recall for a failed list. Its 12 exploratory paired comparisons of per-question gold recall
+  pair only lists both sides scored, with unadjusted percentile intervals (10,000 resamples over questions), raw
+  sign-test p-values and each question left out once; between-judge tests are the Holm-adjusted `RQ3 lists` block of
+  `significance`. It also summarizes the gold review, the blind labels and DeepEval's accepted distractors.
 
 ## Verification
 

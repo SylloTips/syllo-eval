@@ -1,3 +1,4 @@
+import random
 import unittest
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -713,6 +714,15 @@ class MultiGoldTest(unittest.TestCase):
     self.assertEqual(result['mean_gold_recall'], 0.5)
     self.assertEqual((result['usable'], result['golds_accepted'], result['golds']), (2, 2, 3))
     self.assertEqual((result['cost'], result['designed_cost']), (2, 3))
+
+    for question in questions:
+      units[('sc', question, '2')] = {'status': 'COMPLETED', 'verdicts': '11'}
+    paired = multi_gold._paired(
+      inputs, random.Random(0), 'SC − DeepEval', ('sc', '2'), ('deepeval', '2'), list(questions)
+    )
+    self.assertEqual(
+      (paired['questions'], paired['eligible_questions'], paired['mean_difference'], paired['wins']), (2, 3, 0.25, 1)
+    )
 
   def test_a_list_judge_is_usable_only_with_one_verdict_per_document(self) -> None:
     inputs = multi_gold.Inputs(

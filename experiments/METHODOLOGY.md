@@ -682,8 +682,15 @@ rules and result metadata stay those of the compared metric.
     analysis uses the frozen document lists.
   - Multi-gold lists: 41 ERB questions with at least three gold documents, each in nested lists of 80 and 320
     documents (about 200k and 800k tokens) with its golds at evenly spaced, seeded slots. Per-document Syllo-eval,
-    Syllo-eval-SC and DeepEval judge each list once; a failed list counts as missing every gold. Gold recall and
-    non-gold accepts are compared over questions.
+    Syllo-eval-SC and DeepEval judge each list once. For end-to-end comparisons use the `RQ3 lists` block of
+    `significance`. It includes all 41 questions, assigning zero recall and zero non-gold accepts to a failed list.
+    Holm covers the three judge pairs for recall at each size and non-gold accepts at 320 (nine tests).
+  - The 12 paired recall comparisons in `multi-gold` are exploratory and compare verdicts on completed lists. Each
+    pairs the questions in its group where both sides scored the list and at least one gold is eligible: DeepEval's
+    comparisons pair 25 of the 41 questions at 320 documents, 40 at 80, and 24 across the two sizes. The percentile
+    intervals and exact two-sided sign tests are unadjusted. The intervals estimate mean differences, while the sign
+    test counts wins and losses among non-ties. In the 10- and 13-question subgroups, a few questions can determine
+    the interval endpoints.
 - **Traces:**
   - For ERB fact-support κ, bin each trace by its SC contextual-recall input tokens. Within a bin, pool the fact
     decisions for the point estimate and resample distinct questions. Every draw carries all that question's

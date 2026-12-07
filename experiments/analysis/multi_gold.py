@@ -102,6 +102,7 @@ def _paired(
     'kind': 'paired',
     'comparison': name,
     'questions': len(differences),
+    'eligible_questions': len(questions),
     'mean_difference': statistics.fmean(differences),
     'ci': [means[int(0.025 * RESAMPLES)], means[int(0.975 * RESAMPLES) - 1]],
     'wins': wins,
@@ -249,7 +250,10 @@ def multi_gold(*, inputs_dir: Path, prices: JudgePrices | None) -> list[dict[str
 
 def table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
   lines = [
-    '| Comparison | Questions | Difference (points) | 95% CI (points) | Higher / same / lower | Sign p | '
+    'Paired rows include only questions where both sides scored the list.',
+    '',
+    '| Exploratory comparison | Paired / eligible questions | Difference (points) | Unadjusted 95% CI (points) | '
+    'Higher / same / lower | Raw sign p | '
     'Leave one out (points) |',
     '|---|--:|--:|---|---|--:|---|',
   ]
@@ -258,11 +262,14 @@ def table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
       low, high = row['ci']
       first, last = row['leave_one_out']
       lines.append(
-        f'| {row["comparison"]} | {row["questions"]} | {100 * row["mean_difference"]:+.1f} | '
-        f'[{100 * low:+.1f}, {100 * high:+.1f}] | {row["wins"]} / {row["ties"]} / {row["losses"]} | '
+        f'| {row["comparison"]} | {row["questions"]}/{row["eligible_questions"]} | '
+        f'{100 * row["mean_difference"]:+.1f} | [{100 * low:+.1f}, {100 * high:+.1f}] | '
+        f'{row["wins"]} / {row["ties"]} / {row["losses"]} | '
         f'{rounded(row["sign_p"])} | {100 * first:+.1f} to {100 * last:+.1f} |'
       )
   lines += [
+    '',
+    'End-to-end recall includes every question. A failed list scores zero.',
     '',
     '| Judge | n | Usable | End-to-end recall | Golds on usable lists | Others accepted | Judge CP | Label CP | '
     'By third | Paid calls | $ paid | $/question paid | $/question designed | s mean / max |',
