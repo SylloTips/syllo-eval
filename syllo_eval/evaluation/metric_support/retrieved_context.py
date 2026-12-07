@@ -49,6 +49,23 @@ def extract_retrieved_ids(span: Span, variant: str, stage: str = 'selected') -> 
   return {item.retrieved_id for item in extract_retrieved_items(span, variant, stage)}
 
 
+def available_items(span: Span) -> list[RetrievalItem]:
+  """The items of every available result set of the span, whatever their kind and stage, each once.
+
+  Only available result sets hold items. An item that several result sets list, as when a later stage keeps it, counts
+  once: two items are the same when their id and content are.
+  """
+  seen: set[tuple[str, str | None]] = set()
+  items: list[RetrievalItem] = []
+  for result in span.semantics.retrieval:
+    for item in result.items:
+      key = (item.id, item.content)
+      if key not in seen:
+        seen.add(key)
+        items.append(item)
+  return items
+
+
 def retrieval_skip_reason(
   span: Span, variant: str, *, stage: str = 'selected', require_content: bool = False, require_rank: bool = False
 ) -> str | None:

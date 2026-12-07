@@ -290,6 +290,29 @@ def _run(agent_id: Any | None = None, dataset_id: Any | None = None, **kwargs: A
 
 
 class TestExtensionPoints(unittest.IsolatedAsyncioTestCase):
+  def test_default_metrics_leave_out_only_the_opt_in_builtins(self) -> None:
+    service = EvaluationService(
+      settings=Settings(llm_judge=LlmJudgeSettings(provider='openai')), db_manager=cast(DatabaseManager, object())
+    )
+    citation_names = [name for name in service.available_metric_names() if name.startswith('claim_citation_coverage_')]
+
+    self.assertEqual(len(citation_names), 2)
+    self.assertFalse(set(citation_names) & set(service._resolve_metric_names(None)))
+    self.assertEqual(service._resolve_metric_names(citation_names), citation_names)
+
+    class SameName(_CustomMetric):
+      @property
+      def name(self) -> str:
+        return citation_names[0]
+
+    custom_only = EvaluationService(
+      settings=Settings(),
+      db_manager=cast(DatabaseManager, object()),
+      custom_metrics=[SameName()],
+      include_builtin_metrics=False,
+    )
+    self.assertEqual(custom_only._resolve_metric_names(None), [citation_names[0]])
+
   def test_available_metric_names_include_custom_inventory_and_reject_duplicates(self) -> None:
     metric = _CustomMetric()
     service = EvaluationService(
