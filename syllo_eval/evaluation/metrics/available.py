@@ -8,6 +8,7 @@ from syllo_eval.evaluation.metrics.contracts import EvaluationMetric
 from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.demo.llm_calls import LlmCallsMetric
 from syllo_eval.evaluation.metrics.implementations.enterprise.claim_citation_coverage import (
+  BaseClaimCitationCoverageMetric,
   ClaimCitationCoverageClaimLevelClaimExtractorMetric,
   ClaimCitationCoverageClaimLevelJudgeMetric,
   ClaimCitationCoverageQuestionLevelClaimExtractorMetric,
@@ -77,6 +78,12 @@ BUILTIN_METRICS: tuple[type[EvaluationMetric], ...] = (
   ClaimCitationCoverageQuestionLevelJudgeMetric,
   ClaimCitationCoverageClaimLevelClaimExtractorMetric,
   ClaimCitationCoverageQuestionLevelClaimExtractorMetric,
+)
+
+OPT_IN_METRIC_NAMES = frozenset(
+  metric_class.metric_name
+  for metric_class in BUILTIN_METRICS
+  if issubclass(metric_class, BaseClaimCitationCoverageMetric)
 )
 
 

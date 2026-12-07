@@ -272,8 +272,9 @@ expects; for `phoenix`, the flattened span records that `PhoenixClient.get_trace
 the root span's `semantics.request`, or its text input when the adapter sets none. An import fails before creating a run
 when a file is invalid, the adapter is unknown, or a trace does not match exactly one sample.
 
-Without `--metrics`, a fresh run uses every metric available with your configuration, and a repeat uses the metrics of
-the source run. A repeat recomputes every traced sample of the source run, or only those given with `--sample-id`; its
+Without `--metrics`, a fresh run uses every metric available with your configuration except claim citation coverage,
+which runs only when named, and a repeat uses the metrics of the source run. A repeat recomputes every traced sample of
+the source run, or only those given with `--sample-id`; its
 plan, totals and coverage then cover just those samples. `--rubric-additions` takes a JSON file mapping selected LLM-judge metrics to extra requirements, for
 example `{"answer_correctness_judge": "The answer must cite the warranty clause."}`; a repeat without it reuses the
 source run's additions. `--metadata` records a JSON object of your own on the run, for example
@@ -381,9 +382,9 @@ third step.
 The sources are the entries of the answer's `citations`. Each entry is looked up by item `id`, then by `document_id`, in
 every available result set of the span; the adapter contract is in [trace normalization](docs/trace-normalization.md).
 An entry that matches no item is listed in `citations_not_found`, and supports nothing. An answer that cites nothing
-scores 0, so select these metrics only for agents whose adapter records citations. A computation is skipped when the
-answer makes no factual claim, when a cited item has no content, or when a cited source may be in a result set the trace
-does not show.
+scores 0, so these metrics run only when a run names them: name them only for agents whose adapter records citations.
+A computation is skipped when the answer makes no factual claim, when a cited item has no content, or when a cited
+source may be in a result set the trace does not show.
 
 Groundedness and claim citation coverage judge the same claims: the metrics of a sample that take claims from the same
 source, the judge or Orbitals, share one extraction. Both levels of a family's variant also share one assessment, unless
