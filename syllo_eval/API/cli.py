@@ -167,7 +167,8 @@ def build_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
     '--metrics',
     help=(
       'Optional comma-separated list of metric names to run. '
-      'Defaults to all metrics available in the current environment.'
+      'Defaults to all metrics available in the current environment, except claim citation coverage, which runs '
+      'only when named.'
     ),
   )
   parser.add_argument(
@@ -193,7 +194,7 @@ async def _run(
   max_concurrent_tasks: int | None,
   sample_trace_timeout: float | None,
   sample_compute_timeout: float | None,
-  selected_metric_names: Sequence[str],
+  selected_metric_names: Sequence[str] | None,
   report_path: Path | None,
   rubric_additions: dict[str, str] | None,
   metadata: dict[str, JsonValue] | None = None,
@@ -404,7 +405,13 @@ def build_import_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
   parser.add_argument(
     '--trace-adapter', default='phoenix', type=_parse_non_empty, help='Registered adapter that normalizes the spans.'
   )
-  parser.add_argument('--metrics', help='Optional comma-separated metrics. Defaults to all available metrics.')
+  parser.add_argument(
+    '--metrics',
+    help=(
+      'Optional comma-separated metrics. '
+      'Defaults to all available metrics except claim citation coverage, which runs only when named.'
+    ),
+  )
   parser.add_argument(
     '--sample-compute-timeout-seconds',
     type=float,
@@ -455,7 +462,11 @@ def _main_run(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -
   try:
     settings = Settings()
     service = service_factory(settings)
-    selected_metric_names = resolve_selected_metric_names_csv(args.metrics, service.available_metric_names())
+    selected_metric_names = (
+      None
+      if args.metrics is None
+      else resolve_selected_metric_names_csv(args.metrics, service.available_metric_names())
+    )
   except MetricSelectionError as err:
     parser.error(str(err))
   except Exception:

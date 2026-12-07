@@ -76,6 +76,13 @@ from promptfoo_baseline import METRIC_KEYS as PROMPTFOO_METRIC_KEYS
 from promptfoo_baseline import PROMPTFOO_VERSION, PromptfooJudge, open_promptfoo_judge, promptfoo_metrics
 from run_outputs import RunOutputs
 from service import build_service, open_database
+from strands_baseline import (
+  STRANDS_AGENTS_VERSION,
+  STRANDS_EVALS_VERSION,
+  StrandsJudge,
+  open_strands_judge,
+  strands_metrics,
+)
 
 DEFAULT_OUTPUTS = Path(__file__).resolve().parent / 'outputs'
 DEFAULT_MANIFEST = DEFAULT_OUTPUTS / 'manifest.jsonl'
@@ -327,6 +334,29 @@ def build_parser() -> argparse.ArgumentParser:
   )
   promptfoo.add_argument('--manifest', type=Path, default=DEFAULT_MANIFEST, help='Manifest JSONL file.')
 
+  strands = commands.add_parser(
+    'strands',
+    help='Score the stored traces of a run with the Strands Evals baseline.',
+    description=(
+      'Repeat a collection run on its stored traces with the Strands Evals evaluator of its benchmark, judged by the '
+      'shared judge model: correctness of ERB and WixQA answers against the expected answer, and goal success of '
+      'τ²-bench plans with the expected plan as the success assertions.'
+    ),
+  )
+  strands.add_argument(
+    '--source-run', type=UUID, required=True, help='Collection run whose stored traces Strands Evals scores.'
+  )
+  strands.add_argument(
+    '--max-concurrent-samples',
+    type=_positive_int,
+    help='Samples scored at once (default: EVALUATION_MAX_CONCURRENT_SAMPLES, or 1); cost runs use 1.',
+  )
+  strands.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
+  strands.add_argument(
+    '--retry', type=UUID, metavar='RUN', help='Score again the unresolved samples of the latest run of the same step.'
+  )
+  strands.add_argument('--manifest', type=Path, default=DEFAULT_MANIFEST, help='Manifest JSONL file.')
+
   judge = commands.add_parser(
     'judge',
     help='Score the stored traces of a collection run with the metrics of one experiment arm.',
@@ -449,6 +479,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     return asyncio.run(_score_with_openevals(args))
   elif args.command == 'promptfoo':
     return asyncio.run(_score_with_promptfoo(args))
+  elif args.command == 'strands':
+    return asyncio.run(_score_with_strands(args))
   elif args.command == 'deepeval':
     return asyncio.run(_score_with_deepeval(args))
   elif args.command == 'judge':
@@ -950,6 +982,26 @@ async def _score_with_promptfoo(args: argparse.Namespace) -> int:
   )
 
 
+async def _score_with_strands(args: argparse.Namespace) -> int:
+  """Repeat a collection run with the Strands Evals metric of its benchmark; the manifest records the step and its
+  run."""
+
+  def metrics_for(configuration: Configuration, judge: StrandsJudge, output_token_limit: int) -> list[EvaluationMetric]:
+    return list(strands_metrics(configuration.benchmark, judge, output_token_limit=output_token_limit).values())
+
+  versions = {'strands_evals_version': STRANDS_EVALS_VERSION, 'strands_agents_version': STRANDS_AGENTS_VERSION}
+  return await _score_with_baseline(
+    args,
+    arm='strands',
+    step=f'strands:{args.source_run}',
+    versions=versions,
+    open_judge=open_strands_judge,
+    metrics_for=metrics_for,
+    # A check gets as many judge calls as the judge has attempts at a valid output.
+    judge_fields=('model', 'temperature', 'thinking_level', 'output_attempts'),
+  )
+
+
 async def _score_with_baseline[Judge](
   args: argparse.Namespace,
   *,
@@ -958,9 +1010,11 @@ async def _score_with_baseline[Judge](
   versions: Mapping[str, str],
   open_judge: Callable[[JudgeConfig, GeminiJudgeSettings], AbstractAsyncContextManager[Judge]],
   metrics_for: Callable[[Configuration, Judge, int], list[EvaluationMetric]],
+  judge_fields: Sequence[str] = ('model', 'temperature', 'thinking_level'),
 ) -> int:
   """Repeat a collection run with the metrics of a baseline framework, judged by the shared judge as that framework
-  calls it (``open_judge``).
+  calls it (``open_judge``). The run records the judge settings of ``judge_fields``, those the framework's verdicts
+  depend on, and a retry must have the same.
 
   The step completes as a judge step does: once no sample is unresolved. ``--retry`` scores again the unresolved
   samples of the step's latest attempt, and a retry that resolves them all completes the step.
@@ -985,7 +1039,7 @@ async def _score_with_baseline[Judge](
   details: dict[str, Any] = {
     'source_run_id': str(args.source_run),
     **versions,
-    'judge': judge_config.model_dump(include={'model', 'temperature', 'thinking_level'}),
+    'judge': judge_config.model_dump(include=set(judge_fields)),
   }
   run_ids: tuple[UUID, ...] = ()
   try:

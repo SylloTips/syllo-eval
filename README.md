@@ -278,8 +278,9 @@ expects; for `phoenix`, the flattened span records that `PhoenixClient.get_trace
 the root span's `semantics.request`, or its text input when the adapter sets none. An import fails before creating a run
 when a file is invalid, the adapter is unknown, or a trace does not match exactly one sample.
 
-Without `--metrics`, a fresh run uses every metric available with your configuration, and a repeat uses the metrics of
-the source run. A repeat recomputes every traced sample of the source run, or only those given with `--sample-id`; its
+Without `--metrics`, a fresh run uses every metric available with your configuration except claim citation coverage,
+which runs only when named, and a repeat uses the metrics of the source run. A repeat recomputes every traced sample of
+the source run, or only those given with `--sample-id`; its
 plan, totals and coverage then cover just those samples. `--rubric-additions` takes a JSON file mapping selected LLM-judge metrics to extra requirements, for
 example `{"answer_correctness_judge": "The answer must cite the warranty clause."}`; a repeat without it reuses the
 source run's additions. `--metadata` records a JSON object of your own on the run, for example
@@ -462,6 +463,9 @@ by key. Every declared key is required by default; override `ground_truth_skip_r
 optional or to accept any one of them, returning `None` when the metric can run. Each computation records the ground
 truths it used.
 Metric computations, and the judge calls they make, can share state for one sample in
+`syllo_eval.evaluation.metrics.contracts.sample_cache` (also importable from `syllo_eval.evaluation.plan_executor`): a
+dict that starts empty for each sample and is dropped when the sample's metrics end, cancelling and awaiting any
+unfinished future left in it.
 `syllo_eval.evaluation.metrics.contracts.sample_cache` (also importable from `syllo_eval.evaluation.plan_executor`): a
 dict that starts empty for each sample and is dropped when the sample's metrics end, cancelling and awaiting any
 unfinished future left in it.

@@ -19,6 +19,7 @@ from syllo_eval.evaluation.metric_planner import MetricPlanner
 from syllo_eval.evaluation.metric_registry import MetricRegistry
 from syllo_eval.evaluation.metrics.available import (
   BUILTIN_METRICS,
+  OPT_IN_METRIC_NAMES,
   MetricClientRequirements,
   available_metric_names,
   build_available_metrics,
@@ -339,6 +340,12 @@ class EvaluationService:
     _reject_bad_metric_names(names)
     return names
 
+  def _resolve_metric_names(self, selected_metric_names: Sequence[str] | None) -> list[str]:
+    available_names = self.available_metric_names()
+    if selected_metric_names or not self._include_builtin_metrics:
+      return resolve_selected_metric_names(selected_metric_names, available_names)
+    return [name for name in available_names if name not in OPT_IN_METRIC_NAMES]
+
   async def __aenter__(self) -> 'EvaluationService':
     try:
       await self.initialize()
@@ -512,7 +519,7 @@ class EvaluationService:
     metadata: Mapping[str, JsonValue] | None = None,
   ) -> EvaluationHandle:
     """Evaluate exported traces without calling the agent; only samples with a trace are planned."""
-    resolved_metric_names = resolve_selected_metric_names(selected_metric_names, self.available_metric_names())
+    resolved_metric_names = self._resolve_metric_names(selected_metric_names)
     resolved_rubric_additions = _resolve_rubric_additions(rubric_additions, resolved_metric_names)
     adapter = self._import_adapters.get(trace_adapter_name.strip().lower())
     if adapter is None:
@@ -623,7 +630,7 @@ class EvaluationService:
     rubric_additions: Mapping[str, str] | None,
     metadata: Mapping[str, JsonValue] | None,
   ) -> _PreparedEvaluationExecution:
-    resolved_metric_names = resolve_selected_metric_names(selected_metric_names, self.available_metric_names())
+    resolved_metric_names = self._resolve_metric_names(selected_metric_names)
     resolved_rubric_additions = _resolve_rubric_additions(rubric_additions, resolved_metric_names)
     dispatcher = self._build_agent_dispatcher(agent_name)
     async with UnitOfWork(self._db_manager) as uow:

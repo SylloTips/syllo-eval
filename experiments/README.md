@@ -12,7 +12,8 @@ the judge runs the analysis reads (`analysis/`). It relies on `datasets.get_by_n
 `evaluation_run_samples.list_by_evaluation_run` and `metric_computations.list_by_evaluation_run`. The analysis also
 reads the start time of search spans with SQL, which no repository returns.
 
-The ablations and the DeepEval, AgentEvals, OpenEvals and promptfoo baselines also rely on a few library internals:
+The ablations and the DeepEval, AgentEvals, OpenEvals, promptfoo and Strands Evals baselines also rely on a few library
+internals:
 - `_judge_client` and `_rubric_addition`, which the built-in judge metrics set from their constructor arguments, and
   `_extract_expected_answer` of Answer Correctness;
 - the `syllo_eval.evaluation.metric_support` helpers that `ablation_metrics.py` and the baselines' modules import to
@@ -49,11 +50,12 @@ of the trace it assesses. The paper asks three questions:
   τ²-bench's own tool-calling agent.
 - **Models and configurations:** two agent models; [`configs/configurations.yaml`](configs/configurations.yaml) lists
   all 26 configurations.
-- **Comparisons:** Syllo-eval runs against four frameworks and two ablations, all with the same judge model:
+- **Comparisons:** Syllo-eval runs against five frameworks and two ablations, all with the same judge model:
   - DeepEval scores relevance, fact support and answers;
   - LangChain's AgentEvals scores τ²-bench plans, the only kind of unit it evaluates;
   - LangChain's OpenEvals scores relevance, fact support, answers and plans;
   - promptfoo scores relevance, fact support and answers: it has no judge that grades a plan against a reference;
+  - AWS's Strands Evals scores answers and plans: it has no judge of retrieved documents or of fact support;
   - Syllo-eval-SC judges all items or claims in a single call;
   - Syllo-eval-WT reads the whole trace instead of the target spans.
 
@@ -74,11 +76,12 @@ expected output of each step.
 | `deepeval_baseline.py`, `deepeval_env.py` | the DeepEval baseline, and the switches DeepEval reads when it is imported |
 | `agentevals_baseline.py`, `openevals_baseline.py` | the AgentEvals and OpenEvals baselines, and the shared judge as OpenEvals calls it |
 | `promptfoo_baseline.py`, `promptfoo_worker/` | the promptfoo baseline, and the Node.js worker that runs promptfoo's checks, with its pinned packages |
-| `baseline_judge.py` | the shared judge model as the baselines call it, the calls each unit made, and the document text they judge |
+| `strands_baseline.py`, `strands_runtime/` | the Strands Evals baseline, and the worker that runs Strands' evaluators in their own Python environment, with its pinned packages |
+| `baseline_judge.py`, `judge_worker.py` | the shared judge model as the baselines call it, the calls each unit made, and the document text they judge; the worker process of the promptfoo and Strands baselines |
 | `dify/` | the Dify agent's DSL, configuration guide, and the Compose override that runs Dify beside Phoenix |
 | `indexing/` | the search indexes of the ERB and WixQA knowledge bases: embedding model, Qdrant vector store, pipeline |
 | `search_tool/` | the agents' search tool: an MCP server over the search index of one knowledge base |
-| `scripts/` | `index-benchmark.sh`, which launches the indexing of one knowledge base; `setup-tau2.sh`, which creates the τ²-bench environment; `dify.sh`, which runs Dify; `dify-patch-plugins.sh`, which adapts Dify's plugins to GPT models and token counting |
+| `scripts/` | `index-benchmark.sh`, which launches the indexing of one knowledge base; `setup-tau2.sh` and `setup-strands.sh`, which create the τ²-bench and Strands Evals environments; `dify.sh`, which runs Dify; `dify-patch-plugins.sh`, which adapts Dify's plugins to GPT models and token counting |
 | `docker-compose.yml`, `Dockerfile` | the campaign environment (see Setup) |
 | `analysis/` | the results tables, computed from the stored judge runs (see Analysis) |
 | `tests/` | tests on synthetic data; `ImportBenchmarkTest` and `QdrantServerTest` also write to the configured database and Qdrant (see Verification) |
@@ -138,6 +141,19 @@ Node.js 22.22 or later and its pinned packages:
 
 The CLI starts the worker with `node` from the path, or with the Node.js that `PROMPTFOO_WORKER_NODE` names, for
 example in `experiments/.env` when the default `node` is older. The Docker image has both.
+
+### Strands worker
+
+The Strands Evals baseline runs Strands' evaluators in a worker process beside the CLI, with a Python environment of
+its own: Strands' dependencies conflict with the experiments' (rich with DeepEval's, mcp with the search server's
+fastmcp). The worker needs Python 3.12, which the pins were resolved with, and its pinned packages:
+
+```bash
+scripts/setup-strands.sh   # .venv-strands: Strands Evals 1.8.0 and its dependencies, as the requirements pin them
+```
+
+The script uses `python3.12`, or the interpreter that `PYTHON` names. The CLI starts the worker with the Python of
+`.venv-strands`, or with the one that `STRANDS_WORKER_PYTHON` names. The Docker image has it.
 
 ## Benchmarks
 
@@ -486,7 +502,8 @@ adds the OpenEvals baseline, one metric for each judge metric of the main arm. I
 or claim in its own call and keep the compared metric's scoring; its answer and plan metrics score OpenEvals' verdict.
 `promptfoo_baseline.py` adds the promptfoo baseline, one metric for each judge metric of the main arm on ERB and WixQA.
 Its relevance metric judges each document in its own call, and its recall metric all the claims of a unit in one call;
-both keep the compared metric's scoring. Its answer metric scores promptfoo's grade.
+both keep the compared metric's scoring. Its answer metric scores promptfoo's grade. `strands_baseline.py` adds the
+Strands Evals baseline: an answer metric on ERB and WixQA and a plan metric on τ²-bench, which score Strands' verdict.
 [`METHODOLOGY.md`](METHODOLOGY.md) describes what each ablation and baseline changes.
 
 | Metric | Unit | Judge calls per unit | Compared with |
@@ -512,6 +529,8 @@ both keep the compared metric's scoring. Its answer metric scores promptfoo's gr
 | `promptfoo_context_recall_gold_claims` | one question | one | `contextual_recall_gold_claims_siblings_question` |
 | `promptfoo_context_recall_orbitals_claims` | one question | one | `contextual_recall_orbitals_claims_siblings_question` |
 | `promptfoo_factuality` | one question | one | `answer_correctness_judge` |
+| `strands_correctness` | one question | one, up to three when Strands asks again | `answer_correctness_judge` |
+| `strands_goal_success` | one τ²-bench trajectory | one, up to three when Strands asks again | `plan_correctness_judge` |
 
 - **Retrieval units:** each agent's adapter reads every search output with `search_retrieval`
   (`search_tool/search.py`):
@@ -587,27 +606,29 @@ Each framework's metrics score the units of the Syllo-eval metric they are compa
 (`configs/models.yaml`), and record every judge call. ✅ runs with `syllo-exp <framework>`; "not run" means a
 counterpart exists but no comparison of the paper uses it.
 
-| Syllo-eval metric | What it measures | DeepEval | AgentEvals | OpenEvals | promptfoo |
-|---|---|---|---|---|---|
-| NDCG@10 (`ndcg_at_10_document`, `_snippet`) | rank quality of each search against the gold documents (deterministic) | none | none | none | none |
-| Set precision (`set_precision_document`, `_snippet`, `_retrieved_document`) | share of retrieved documents that are gold (deterministic) | none | none | none | none |
-| Set recall (`set_recall_document`, `_snippet`, `_retrieved_document`) | share of gold documents retrieved (deterministic) | none | none | none | none |
-| Contextual precision (`contextual_precision_document_judge`, `_snippet`) | judge: are the relevant documents ranked first? | ✅ `ContextualPrecisionMetric`, a ranking in one call | none | ✅ retrieval relevance, one call per document | ✅ `context-relevance`, one call per document |
-| Contextual recall over stored claims (`…_stored_claims`, ERB gold claims, WixQA Orbitals claims) | judge: is each claim supported by the retrieved documents? | ✅ `ContextualRecallMetric`, all claims in one call, ERB gold claims only | none | ✅ groundedness, one call per claim, ERB and WixQA | ✅ `context-recall`, all claims in one call, ERB and WixQA |
-| Contextual recall over claims the judge splits off (`contextual_recall_document_judge`, `_snippet`) | the same, after the judge splits the expected answer into claims | not run: `ContextualRecallMetric` splits the expected answer into sentences itself | none | none: OpenEvals cannot split an answer into claims | not run: `context-recall` splits the expected answer into sentences itself |
-| Contextual recall over extracted claims (`…_claim_extractor`) | the same, with Orbitals extracting the claims | not run: as for stored claims | none | not run: as for stored claims | not run: as for stored claims |
-| Answer correctness (`answer_correctness_judge`) | judge: does the answer match the expected one? | ✅ G-Eval Correctness, 0–10 divided by 10 | none | ✅ correctness, 1.0 or 0.0 | ✅ `factuality`, 1.0 or 0.0 |
-| Plan correctness (`plan_correctness_judge`) | judge: does the plan reach the reference's outcome? | none: its plan metrics grade no reference plan | ✅ trajectory accuracy, 1.0 or 0.0 | ✅ plan adherence, 1.0 or 0.0 | none: `trajectory:goal-success` grades no reference plan |
-| Plan efficiency (`plan_efficiency`) | expected steps divided by executed steps (deterministic) | none: `StepEfficiencyMetric` judges DeepEval's own traces, without a reference | none: its judge folds efficiency into one verdict, and its matches check which calls were made, not how many | none | none: `trajectory:step-count` checks a step count against bounds the user sets |
-| LLM calls (`llm_calls`) | number of LLM spans in the trace | none | none | none | none: `trace-span-count` checks a span count against bounds the user sets |
+| Syllo-eval metric | What it measures | DeepEval | AgentEvals | OpenEvals | promptfoo | Strands Evals |
+|---|---|---|---|---|---|---|
+| NDCG@10 (`ndcg_at_10_document`, `_snippet`) | rank quality of each search against the gold documents (deterministic) | none | none | none | none | none |
+| Set precision (`set_precision_document`, `_snippet`, `_retrieved_document`) | share of retrieved documents that are gold (deterministic) | none | none | none | none | none |
+| Set recall (`set_recall_document`, `_snippet`, `_retrieved_document`) | share of gold documents retrieved (deterministic) | none | none | none | none | none |
+| Contextual precision (`contextual_precision_document_judge`, `_snippet`) | judge: are the relevant documents ranked first? | ✅ `ContextualPrecisionMetric`, a ranking in one call | none | ✅ retrieval relevance, one call per document | ✅ `context-relevance`, one call per document | none: its relevance judge grades the answer, not the documents |
+| Contextual recall over stored claims (`…_stored_claims`, ERB gold claims, WixQA Orbitals claims) | judge: is each claim supported by the retrieved documents? | ✅ `ContextualRecallMetric`, all claims in one call, ERB gold claims only | none | ✅ groundedness, one call per claim, ERB and WixQA | ✅ `context-recall`, all claims in one call, ERB and WixQA | none: its faithfulness judge checks that the answer does not conflict with the context, not that the context supports each claim |
+| Contextual recall over claims the judge splits off (`contextual_recall_document_judge`, `_snippet`) | the same, after the judge splits the expected answer into claims | not run: `ContextualRecallMetric` splits the expected answer into sentences itself | none | none: OpenEvals cannot split an answer into claims | not run: `context-recall` splits the expected answer into sentences itself | none |
+| Contextual recall over extracted claims (`…_claim_extractor`) | the same, with Orbitals extracting the claims | not run: as for stored claims | none | not run: as for stored claims | not run: as for stored claims | none |
+| Answer correctness (`answer_correctness_judge`) | judge: does the answer match the expected one? | ✅ G-Eval Correctness, 0–10 divided by 10 | none | ✅ correctness, 1.0 or 0.0 | ✅ `factuality`, 1.0 or 0.0 | ✅ correctness with the expected answer as the reference, 1.0 or 0.0 |
+| Plan correctness (`plan_correctness_judge`) | judge: does the plan reach the reference's outcome? | none: its plan metrics grade no reference plan | ✅ trajectory accuracy, 1.0 or 0.0 | ✅ plan adherence, 1.0 or 0.0 | none: `trajectory:goal-success` grades no reference plan | ✅ goal success with the expected plan as the assertions, 1.0 or 0.0 |
+| Plan efficiency (`plan_efficiency`) | expected steps divided by executed steps (deterministic) | none: `StepEfficiencyMetric` judges DeepEval's own traces, without a reference | none: its judge folds efficiency into one verdict, and its matches check which calls were made, not how many | none | none: `trajectory:step-count` checks a step count against bounds the user sets | none |
+| LLM calls (`llm_calls`) | number of LLM spans in the trace | none | none | none | none: `trace-span-count` checks a span count against bounds the user sets | none |
 
 The deterministic metrics score typed trace observations against gold labels or the trace's structure: gold document
 ids, ranks, step counts and LLM spans. None of the frameworks reads those from a test case: DeepEval's trace metrics
-need DeepEval's own traces, AgentEvals reads messages or LangGraph thread histories, OpenEvals reads text, and
-promptfoo's trace checks read the raw spans of the runs it starts, by span name and attribute. In the paper they are
-the references the judges are ranked against (RQ2). DeepEval's `ToolCorrectnessMetric`, AgentEvals' trajectory match,
-which OpenEvals copies, and promptfoo's `trajectory:tool-sequence` and `trajectory:tool-args-match` compare executed
-tool calls with expected ones; no Syllo-eval metric does, and the plan analysis takes that check from τ²-bench itself.
+need DeepEval's own traces, AgentEvals reads messages or LangGraph thread histories, OpenEvals reads text,
+promptfoo's trace checks read the raw spans of the runs it starts, by span name and attribute, and Strands Evals'
+sessions hold model calls, tool calls and replies, but no retrieved documents, and none of its evaluators counts
+steps or calls. In the paper they are the references the judges are ranked against (RQ2). DeepEval's
+`ToolCorrectnessMetric`, AgentEvals' trajectory match, which OpenEvals copies, promptfoo's `trajectory:tool-sequence`
+and `trajectory:tool-args-match`, and Strands' `ToolCalled` compare executed tool calls with expected ones; no
+Syllo-eval metric does, and the plan analysis takes that check from τ²-bench itself.
 
 ## DeepEval baseline
 
@@ -714,6 +735,40 @@ poetry run syllo-exp promptfoo --source-run <collection run id> --retry <run id>
   every package beneath it; `npm ci` installs exactly those.
 - **Offline:** the worker turns off promptfoo's telemetry, update checks, remote grading and response cache, keeps its
   files in `outputs/promptfoo/`, and sends its warnings and errors to stderr, where the command logs them.
+
+## Strands Evals baseline
+
+```bash
+poetry run syllo-exp strands --source-run <collection run id>
+poetry run syllo-exp strands --source-run <collection run id> --retry <run id>   # unresolved samples
+```
+
+- **What it does:** it repeats a finished collection run, as `judge` takes it, on its stored traces with the Strands
+  Evals metric of its benchmark:
+
+  | Benchmark | Metric |
+  |---|---|
+  | ERB, WixQA | correctness, with the expected answer as the reference (vs AC) |
+  | τ²-bench | goal success, with the expected plan as the success assertions (vs PC) |
+
+  Strands Evals has no judge of retrieved documents or of fact support, so no Strands metric is compared with CP or CR.
+- **Worker:** Strands Evals runs in its own Python environment (see Setup), so the command starts its worker
+  (`strands_runtime/worker.py`) and stops it at the end. The worker runs Strands' evaluators and sends each of their
+  judge calls back to the CLI, which calls the shared judge and records the call. A worker without the pinned Strands
+  Evals and Strands Agents fails the step before any scoring.
+- **Judge calls:** Strands asks the judge again when its reply holds no valid verdict. A unit gets up to
+  `output_attempts` calls (3, `configs/models.yaml`), as Syllo-eval's judge client does; a unit still without a
+  verdict fails as an invalid output.
+- **Run metadata, manifest, completion and retries:** as for the OpenEvals baseline, with the arm `strands`, the step
+  `strands:<source run>`, and the Strands Evals and Strands Agents versions. The judge settings also record
+  `output_attempts`, so a retry calls the judge as its run did.
+- **Requirements and cost:** as for the DeepEval baseline, plus the worker's environment.
+- **Pins:** `strands_runtime/requirements.txt` pins Strands Evals 1.8.0 and the Strands Agents SDK 1.63.0, the latest
+  releases on 31 October 2026, and every package beneath them; `scripts/setup-strands.sh` installs exactly those.
+- **Offline:** the worker calls no service itself. It runs Python in isolated mode, with only `PATH` in its
+  environment, so no credential and no setting of the CLI's environment reaches Strands, and Strands' telemetry has
+  nowhere to send spans. Its warnings, such as Strands' log of a judge call that failed, go to stderr, where the
+  command logs them.
 
 ## Collection
 
@@ -947,6 +1002,8 @@ sub-agent, a rejected search, and a search result moved to the agent's files, wh
 
 `PromptfooWorkerTest` (in `tests/test_promptfoo_baseline.py`) runs promptfoo's own checks in the real worker, with the
 judge's replies scripted. It needs the worker's Node.js and packages (see Setup), and is skipped without them.
+`StrandsWorkerTest` (in `tests/test_strands_baseline.py`) does the same with Strands' own evaluators. It needs the
+Strands environment (see Setup), and is skipped without it.
 
 The τ²-bench runtime has its own tests, which run in its environment on the fetched files. They check the spans of a
 simulation offline, with litellm's mock responses:
@@ -966,7 +1023,8 @@ The parent project's `poetry run ruff check .` and `poetry run ruff format .` al
    - the DeepEval baseline (`syllo-exp deepeval`);
    - the AgentEvals baseline, on the τ²-bench runs (`syllo-exp agentevals`);
    - the OpenEvals baseline (`syllo-exp openevals`);
-   - the promptfoo baseline, on the ERB and WixQA runs (`syllo-exp promptfoo`).
+   - the promptfoo baseline, on the ERB and WixQA runs (`syllo-exp promptfoo`);
+   - the Strands Evals baseline (`syllo-exp strands`).
 3. **Construct.** RQ3 lists and padded traces are imported as new traces.
 4. **Annotate.** Humans grade 240 answers and verify ERB facts.
 5. **Analyze.** Tables 2–4 and every red placeholder are regenerated from the exports.

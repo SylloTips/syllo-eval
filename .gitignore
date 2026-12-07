@@ -221,6 +221,7 @@ __marimo__/
 experiments/data/
 experiments/outputs/
 experiments/.venv-tau2/
+experiments/.venv-strands/
 experiments/promptfoo_worker/node_modules/
 
 # MacOS stuff

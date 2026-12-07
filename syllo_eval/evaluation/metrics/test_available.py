@@ -5,6 +5,7 @@ from syllo_eval.evaluation.judge import LlmJudgeRequest, LlmJudgeResponse
 from syllo_eval.evaluation.metrics.available import (
   BUILTIN_METRICS,
   MetricClientRequirements,
+  MetricClientRequirements,
   available_metric_names,
   build_available_metrics,
   required_clients,

@@ -19,15 +19,11 @@ recorded as a judge response, so that run reports count promptfoo's calls and to
 failed units record the same failure classes.
 """
 
-import asyncio
 import json
-import logging
 import os
 import re
-from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
-from itertools import count
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -57,8 +53,7 @@ from baseline_judge import NO_SYLLO_EVAL_JUDGE, PROVIDER, BaselineJudge, JudgeTe
 from benchmarks.orbitals_claims import CLAIMS_KEY as ORBITALS_CLAIMS_KEY
 from config import Benchmark, JudgeConfig
 from judge import VerdictStore, build_chat_model, shared_call
-
-logger = logging.getLogger(__name__)
+from judge_worker import JudgeWorker, WorkerError, open_worker
 
 WORKER_DIR = Path(__file__).resolve().parent / 'promptfoo_worker'
 # The pinned release; the worker must run exactly this one.
@@ -69,10 +64,6 @@ MINIMUM_NODE_VERSION = (22, 22)
 METRIC_KEYS = ('relevance', 'recall', 'answer')
 
 _SETUP = 'The worker needs Node.js 22.22 or later (PROMPTFOO_WORKER_NODE) and `npm ci` in experiments/promptfoo_worker.'
-# A grading prompt holds every document of a unit, so a message can be far longer than asyncio's default line limit.
-_LINE_LIMIT = 256 * 1024 * 1024
-_START_SECONDS = 120
-_STOP_SECONDS = 10
 _ROLES: dict[str, type[BaseMessage]] = {'system': SystemMessage, 'user': HumanMessage, 'assistant': AIMessage}
 _NUMBERED = re.compile(r'\W*(\d+)[.)](?!\d)')
 
@@ -85,12 +76,8 @@ class PromptfooWorkerSettings(EnvSettings):
   node: str = 'node'
 
 
-class PromptfooWorkerError(RuntimeError):
+class PromptfooWorkerError(WorkerError):
   """The worker stopped, or a check failed in promptfoo, which happens only on input that promptfoo refuses."""
-
-  def __init__(self, message: str, *, usage: dict[str, int] | None = None):
-    super().__init__(message)
-    self.usage = usage
 
 
 def worker_environment() -> dict[str, str]:
@@ -110,22 +97,13 @@ def worker_environment() -> dict[str, str]:
   return {**switches, **os.environ, 'LOG_LEVEL': 'warn'}
 
 
-class PromptfooWorker:
-  """The worker of a run: it runs promptfoo's checks and passes each of their judge calls back to the caller.
+class PromptfooWorker(JudgeWorker):
+  """The worker of a run: it runs promptfoo's checks and passes each of their judge calls back to the caller."""
 
-  The checks of concurrent units share it, and each check answers its own judge calls in its own task.
-  """
-
-  def __init__(self, process: asyncio.subprocess.Process):
-    self._process = process
-    self._ids = count(1)
-    self._inboxes: dict[int, asyncio.Queue[dict[str, Any]]] = {}
-    self._ready: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-    self._exited: PromptfooWorkerError | None = None
-    self._stderr: deque[str] = deque(maxlen=20)
-    self._write_lock = asyncio.Lock()
-    self._logs = asyncio.create_task(self._read_logs())
-    self._messages = asyncio.create_task(self._read_messages())
+  framework = 'promptfoo'
+  runtime = 'Node.js'
+  setup = _SETUP
+  error = PromptfooWorkerError
 
   async def check(
     self,
@@ -139,58 +117,25 @@ class PromptfooWorker:
     """Run one check on ``output``, answering each of its judge calls with ``judge``, and return promptfoo's grading
     result with the judge's responses. A judge call that raises fails the check with its error, once promptfoo is
     done with it; a later call of the same check gets no reply from the judge."""
-    if self._exited is not None:
-      raise self._exited
-    check_id = next(self._ids)
-    inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-    self._inboxes[check_id] = inbox
     responses: list[LlmJudgeResponse[JudgeText]] = []
-    error: Exception | None = None
-    call: int | None = None
+
+    async def answer(message: dict[str, Any]) -> dict[str, Any]:
+      response = await judge(message['prompt'])
+      responses.append(response)
+      return {'output': response.output.text}
+
+    check = {'assertion': assertion, 'vars': variables, 'prompt': prompt, 'output': output}
     try:
-      request = {'op': 'check', 'id': check_id, 'assertion': assertion, 'vars': variables, 'prompt': prompt}
-      await self._send({**request, 'output': output})
-      while True:
-        message = await inbox.get()
-        if message['op'] == 'judge':
-          call = message['call']
-          reply: dict[str, Any] = {'op': 'judged', 'id': check_id, 'call': call}
-          if error is None:
-            try:
-              response = await judge(message['prompt'])
-            except Exception as exc:
-              error = exc
-            else:
-              responses.append(response)
-              reply['output'] = response.output.text
-          if error is not None:
-            reply['error'] = f'{type(error).__name__}: {error}'
-          await self._send(reply)
-          call = None
-        elif error is not None:
-          raise error
-        elif message['op'] == 'result':
-          return message['result'], responses
-        elif message['op'] == 'failed':
-          raise PromptfooWorkerError(f'promptfoo refused a {assertion["type"]} check: {message["error"]}')
-        else:
-          raise PromptfooWorkerError(message['error'])
+      message = await self.run_check(check, answer)
+      if message['op'] == 'failed':
+        raise PromptfooWorkerError(f'promptfoo refused a {assertion["type"]} check: {message["error"]}')
     except PromptfooWorkerError as stopped:
       usage = aggregate_usage([response.usage for response in responses])
       raise PromptfooWorkerError(str(stopped), usage=usage) from stopped
-    finally:
-      del self._inboxes[check_id]
-      if call is not None and self._exited is None:
-        # Cancelled while the judge answered: promptfoo still finishes the check, and its result is dropped.
-        self._write({'op': 'judged', 'id': check_id, 'call': call, 'error': 'cancelled'})
+    return message['result'], responses
 
-  async def _started(self) -> None:
-    """Wait until promptfoo is loaded, and check that it is the pinned release, on a Node.js it supports."""
-    try:
-      ready = await asyncio.wait_for(asyncio.shield(self._ready), _START_SECONDS)
-    except (PromptfooWorkerError, TimeoutError) as error:
-      reason = str(error) or f'promptfoo did not load within {_START_SECONDS} seconds'
-      raise ValueError(f'The promptfoo worker did not start: {reason}. {_SETUP}') from error
+  def check_ready(self, ready: dict[str, Any]) -> None:
+    """Check that the worker runs the pinned promptfoo, on a Node.js it supports."""
     node = tuple(int(part) for part in ready['node'].lstrip('v').split('.')[:2])
     if node < MINIMUM_NODE_VERSION:
       raise ValueError(f'promptfoo {PROMPTFOO_VERSION} runs on Node.js {ready["node"]}. {_SETUP}')
@@ -199,104 +144,11 @@ class PromptfooWorker:
         f'promptfoo {ready["promptfoo"]} is installed, but the baseline pins {PROMPTFOO_VERSION}. {_SETUP}'
       )
 
-  async def _send(self, message: dict[str, Any]) -> None:
-    async with self._write_lock:
-      self._write(message)
-      stdin = self._process.stdin
-      assert stdin is not None
-      try:
-        await stdin.drain()
-      except ConnectionError as error:
-        # The worker exited: its exit, with its last logs, says why.
-        await asyncio.wait({self._messages}, timeout=_STOP_SECONDS)
-        raise self._exited or PromptfooWorkerError('the promptfoo worker stopped reading its input') from error
 
-  def _write(self, message: dict[str, Any]) -> None:
-    stdin = self._process.stdin
-    assert stdin is not None
-    # Once the worker's input is closed, nothing more reaches it, and a waiting check fails when it exits.
-    if not stdin.is_closing():
-      stdin.write(json.dumps(message).encode() + b'\n')
-
-  async def _read_messages(self) -> None:
-    stdout = self._process.stdout
-    assert stdout is not None
-    try:
-      while line := await stdout.readline():
-        message = json.loads(line)
-        if message['op'] == 'ready':
-          self._ready.set_result(message)
-        elif (inbox := self._inboxes.get(message['id'])) is not None:
-          inbox.put_nowait(message)
-        elif message['op'] == 'judge':
-          # A check given up, as a cancelled unit's is: promptfoo still finishes it.
-          self._write({'op': 'judged', 'id': message['id'], 'call': message['call'], 'error': 'cancelled'})
-    except BaseException:
-      # Without its messages no check can finish, so the worker stops, and every waiting check fails.
-      self._kill()
-      raise
-    finally:
-      returncode = await self._process.wait()
-      await asyncio.gather(self._logs, return_exceptions=True)
-      logs = ' | '.join(self._stderr) or 'no output on stderr'
-      self._exited = PromptfooWorkerError(f'the promptfoo worker exited with code {returncode} ({logs})')
-      if not self._ready.done():
-        self._ready.set_exception(self._exited)
-      for inbox in self._inboxes.values():
-        inbox.put_nowait({'op': 'exited', 'error': str(self._exited)})
-
-  async def _read_logs(self) -> None:
-    stderr = self._process.stderr
-    assert stderr is not None
-    while line := await stderr.readline():
-      if text := line.decode(errors='replace').rstrip():
-        self._stderr.append(text)
-        logger.warning('promptfoo: %s', text)
-
-  async def _stop(self) -> None:
-    """Stop the worker: it exits when its input ends, and is killed if it is still running after a few seconds."""
-    stdin = self._process.stdin
-    assert stdin is not None
-    stdin.close()
-    try:
-      await asyncio.wait_for(asyncio.shield(self._process.wait()), _STOP_SECONDS)
-    except TimeoutError:
-      pass
-    finally:
-      self._kill()
-      await asyncio.gather(self._messages, self._logs, return_exceptions=True)
-      if self._ready.done() and not self._ready.cancelled():
-        # Mark a start failure that nobody waited for as seen.
-        self._ready.exception()
-
-  def _kill(self) -> None:
-    if self._process.returncode is None:
-      with suppress(ProcessLookupError):
-        self._process.kill()
-
-
-@asynccontextmanager
-async def open_promptfoo_worker(node: str) -> AsyncIterator[PromptfooWorker]:
+def open_promptfoo_worker(node: str) -> AbstractAsyncContextManager[PromptfooWorker]:
   """Start the worker with ``node``, wait until promptfoo is loaded, and stop it at the end, on failure too."""
-  try:
-    process = await asyncio.create_subprocess_exec(
-      node,
-      str(WORKER_DIR / 'worker.mjs'),
-      stdin=asyncio.subprocess.PIPE,
-      stdout=asyncio.subprocess.PIPE,
-      stderr=asyncio.subprocess.PIPE,
-      cwd=WORKER_DIR,
-      env=worker_environment(),
-      limit=_LINE_LIMIT,
-    )
-  except OSError as error:
-    raise ValueError(f'Node.js did not start ({node}): {error}. {_SETUP}') from error
-  worker = PromptfooWorker(process)
-  try:
-    await worker._started()
-    yield worker
-  finally:
-    await worker._stop()
+  command = [node, str(WORKER_DIR / 'worker.mjs')]
+  return open_worker(PromptfooWorker, command, cwd=WORKER_DIR, env=worker_environment())
 
 
 def grading_messages(prompt: str) -> list[BaseMessage]:
