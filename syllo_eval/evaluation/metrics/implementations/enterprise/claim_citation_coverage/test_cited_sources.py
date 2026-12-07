@@ -40,6 +40,34 @@ class CitedSourcesTest(unittest.TestCase):
     self.assertEqual(sources[2].items, (named_like_a_document,))
     self.assertEqual([source.found for source in sources], [True, True, True, False, False])
 
+  def test_a_document_citation_finds_the_copy_of_an_item_that_records_its_document_id(self) -> None:
+    untagged = RetrievalItem(id='chunk-1', content='Refunds take 14 days.')
+    tagged = untagged.model_copy(update={'document_id': 'refund-policy'})
+    target = span(
+      answer=_answer('refund-policy'),
+      retrieval=[
+        RetrievalResult(kind='snippet', stage='retrieved', items=[untagged]),
+        RetrievalResult(kind='snippet', stage='selected', items=[tagged]),
+      ],
+    )
+
+    self.assertEqual(cited_sources(target)[0].items, (tagged,))
+
+  def test_a_citation_keeps_the_title_that_any_copy_of_its_item_records(self) -> None:
+    untitled = RetrievalItem(id='chunk-1', content='Refunds take 14 days.')
+    titled = untitled.model_copy(update={'title': 'Refunds'})
+    for first, later in ((titled, untitled), (untitled, titled)):
+      with self.subTest(first_title=first.title):
+        target = span(
+          answer=_answer('chunk-1'),
+          retrieval=[
+            RetrievalResult(kind='snippet', stage='retrieved', items=[first]),
+            RetrievalResult(kind='snippet', stage='selected', items=[later]),
+          ],
+        )
+
+        self.assertEqual(cited_sources(target)[0].items, (titled,))
+
   def test_a_source_renders_as_one_source_whatever_its_number_of_items(self) -> None:
     items = [
       RetrievalItem(id='chunk-1', document_id='policy', title='Refunds', location='p. 2', content='14 days.'),
