@@ -26,13 +26,14 @@ async def source_traces(db_manager: DatabaseManager, run: JudgeRun) -> dict[UUID
 
 async def claim_verdicts(
   db_manager: DatabaseManager, configurations: Sequence[Configuration], arms: Collection[str]
-) -> tuple[dict[tuple[str, int], dict[Claim, bool]], dict[str, bool], dict[str, int]]:
+) -> tuple[dict[tuple[str, int], dict[Claim, bool]], dict[str, bool], dict[str, int], dict[str, UUID]]:
   runs = [
     run
     for run in judge_runs(await finished_runs(db_manager), configurations, {*arms, 'sc'})
     if run.reported and run.configuration.benchmark == 'erb'
   ]
   tokens: dict[str, int] = {}
+  questions: dict[str, UUID] = {}
   claims: set[Claim] = set()
   for run in runs:
     if run.arm != 'sc':
@@ -42,7 +43,9 @@ async def claim_verdicts(
     for computation in computations:
       metadata = computation.metadata or {}
       if computation.status is MetricComputationStatus.COMPLETED and metadata.get('statement_results'):
-        trace = traces[sample_ids[computation.evaluation_run_sample_id]]
+        question = sample_ids[computation.evaluation_run_sample_id]
+        trace = traces[question]
+        questions[trace] = question
         tokens[trace] = metadata['judge_usage']['input_tokens']
         claims.update((trace, result['claim_id']) for result in metadata['statement_results'])
   gold = await gold_documents(db_manager)
@@ -60,11 +63,14 @@ async def claim_verdicts(
   for (arm, repetition), found in verdicts.items():
     if missing := claims - found.keys():
       raise ValueError(f'{arm} {repetition} has no verdict on {len(missing)} claims, such as {min(missing)}')
-  return dict(verdicts), supported, tokens
+  return dict(verdicts), supported, tokens, questions
 
 
 def length_rows(
-  verdicts: Mapping[tuple[str, int], Mapping[Claim, bool]], supported: Mapping[str, bool], tokens: Mapping[str, int]
+  verdicts: Mapping[tuple[str, int], Mapping[Claim, bool]],
+  supported: Mapping[str, bool],
+  tokens: Mapping[str, int],
+  questions: Mapping[str, UUID],
 ) -> list[dict[str, Any]]:
   rows: list[dict[str, Any]] = []
   for part, low, high in PARTS:
@@ -79,6 +85,7 @@ def length_rows(
           'tokens_min': low,
           'tokens_max': high,
           'traces': len(traces),
+          'questions': len({questions[trace] for trace in traces}),
           'claims': len(pairs),
           'unsupported': len(negatives),
           'arm': arm,
@@ -99,8 +106,8 @@ async def context_length(
 
 def table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
   lines = [
-    '| Part | Traces | Claims | Unsupported | Arm | Rep | κ | False positives | False negatives |',
-    '|---|--:|--:|--:|---|--:|--:|--:|--:|',
+    '| Part | Questions | Traces | Claims | Unsupported | Arm | Rep | κ | False positives | False negatives |',
+    '|---|--:|--:|--:|--:|---|--:|--:|--:|--:|',
   ]
   for row in rows:
     unsupported = f'{row["unsupported"]} ({row["unsupported"] / row["claims"]:.1%})' if row['claims'] else '0'
@@ -108,7 +115,8 @@ def table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
       '–' if row[rate] is None else f'{row[rate]:.1%}' for rate in ('false_positive_rate', 'false_negative_rate')
     ]
     lines.append(
-      f'| {row["part"]} | {row["traces"]} | {row["claims"]} | {unsupported} | {row["arm"]} | {row["repetition"]} | '
+      f'| {row["part"]} | {row["questions"]} | {row["traces"]} | {row["claims"]} | {unsupported} | '
+      f'{row["arm"]} | {row["repetition"]} | '
       f'{rounded(row["kappa"])} | ' + ' | '.join(rates) + ' |'
     )
   return lines

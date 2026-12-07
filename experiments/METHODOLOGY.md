@@ -685,6 +685,9 @@ rules and result metadata stay those of the compared metric.
     Syllo-eval-SC and DeepEval judge each list once; a failed list counts as missing every gold. Gold recall and
     non-gold accepts are compared over questions.
 - **Traces:**
+  - For ERB fact-support κ, bin each trace by its SC contextual-recall input tokens. Within a bin, pool the fact
+    decisions for the point estimate and resample distinct questions. Every draw carries all that question's
+    in-bin traces and facts across configurations, with the same draw for every judge.
   - Terciles use the input tokens the judge counts for the WT call: the rendered whole trace and the prompt. Units
     that overflow the judge's context window have no count and sort after every counted unit.
   - The 180 annotated ERB answers and the τ²-bench trajectories are each sorted by that length and split into three

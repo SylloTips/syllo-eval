@@ -633,7 +633,8 @@ class ContextLengthTest(unittest.TestCase):
       ('sc', 1): {('short', 'f1'): True, ('short', 'f2'): False, ('middle', 'f1'): True, ('long', 'f1'): True}
     }
 
-    rows = {row['part']: row for row in length_rows(verdicts, supported, tokens)}
+    questions = {trace: uuid4() for trace in tokens}
+    rows = {row['part']: row for row in length_rows(verdicts, supported, tokens, questions)}
 
     self.assertEqual([rows[part]['claims'] for part in rows], [2, 1, 1])
     self.assertEqual((rows['below 40k']['false_negative_rate'], rows['below 40k']['false_positive_rate']), (0.5, None))
@@ -656,6 +657,24 @@ class CostsTest(unittest.TestCase):
 
 
 class SignificanceTest(unittest.TestCase):
+  def test_repeating_every_trace_of_each_question_preserves_context_length_intervals(self) -> None:
+    def run(copies: int) -> dict[str, Any]:
+      questions, supported, tokens = {}, {}, {}
+      verdicts: dict[tuple[str, int], dict[tuple[str, str], bool]] = {}
+      for question in range(4):
+        for copy in range(copies):
+          trace = f'{question}-{copy}'
+          questions[trace], supported[trace], tokens[trace] = UUID(int=question), question < 2, 100
+          for arm in ('main', 'sc', 'deepeval', 'openevals'):
+            verdicts.setdefault((arm, 1), {})[trace, 'fact'] = question < (1 if arm == 'sc' else 2)
+      with mock.patch.object(significance.context_length, 'PARTS', [('short', 0, 40_000)]):
+        return significance._length_rows(verdicts, supported, tokens, questions, np.random.default_rng(0))[0]
+
+    with mock.patch.object(significance, 'RESAMPLES', 100):
+      single = run(1)
+      self.assertEqual(single, run(3))
+    self.assertLess(single['ci'][0], single['ci'][1])
+
   def test_a_new_arm_leaves_the_published_cells_unchanged(self) -> None:
     rng = np.random.default_rng(1)
     keys = [('erb/react/gpt', f'q{question}', f'd{item}') for question in range(6) for item in range(4)]

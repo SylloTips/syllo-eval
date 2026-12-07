@@ -3,6 +3,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from itertools import combinations
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import numpy as np
 
@@ -306,6 +307,7 @@ def _length_rows(
   verdicts: Mapping[tuple[str, int], Mapping[context_length.Claim, bool]],
   supported: Mapping[str, bool],
   tokens: Mapping[str, int],
+  questions: Mapping[str, UUID],
   rng: np.random.Generator,
 ) -> list[dict[str, Any]]:
   published = ('main', 'sc', 'deepeval', 'openevals')
@@ -314,19 +316,20 @@ def _length_rows(
   claims = sorted(found['sc'])
   rows: list[dict[str, Any]] = []
   for part, low, high in context_length.PARTS:
-    traces = sorted({trace for trace, _ in claims if low <= tokens[trace] and (high is None or tokens[trace] < high)})
-    index = {trace: position for position, trace in enumerate(traces)}
-    counts = {arm: np.zeros((len(traces), 4)) for arm in arms}
-    for trace, claim in claims:
-      if trace in index:
-        label = supported[trace]
-        for arm in arms:
-          accepted = found[arm][(trace, claim)]
-          counts[arm][index[trace], 0 if accepted and label else 1 if accepted else 2 if label else 3] += 1
+    in_bin = [
+      (trace, claim) for trace, claim in claims if low <= tokens[trace] and (high is None or tokens[trace] < high)
+    ]
+    index = {q: i for i, q in enumerate(sorted({questions[trace] for trace, _ in in_bin}))}
+    counts = {arm: np.zeros((len(index), 4)) for arm in arms}
+    for trace, claim in in_bin:
+      label = supported[trace]
+      for arm in arms:
+        accepted = found[arm][(trace, claim)]
+        counts[arm][index[questions[trace]], 0 if accepted and label else 1 if accepted else 2 if label else 3] += 1
     point = {arm: kappa(counts[arm].sum(0)) for arm in arms}
     boots = {arm: np.empty(RESAMPLES) for arm in arms}
     for resample in range(RESAMPLES):
-      weights = np.bincount(rng.integers(0, len(traces), len(traces)), minlength=len(traces))
+      weights = np.bincount(rng.integers(0, len(index), len(index)), minlength=len(index))
       for arm in arms:
         boots[arm][resample] = kappa(weights @ counts[arm])
     new = [arm for arm in arms if arm in NEW_ARMS]
@@ -399,7 +402,7 @@ async def significance(
   pairs = await labels.label_pairs(db_manager, configurations, labels.ARMS)
   finals, questions, scores, item_lengths = await _answer_data(db_manager, configurations, annotations_dir)
   traces, tasks, rewarded, pc, trace_lengths = await _plan_data(db_manager, configurations, rewards_dir)
-  verdicts, supported, tokens = await context_length.claim_verdicts(db_manager, configurations, labels.ARMS)
+  claim_data = await context_length.claim_verdicts(db_manager, configurations, labels.ARMS)
 
   rows = rq1_rows(cells, judged_only=False) + rq1_rows(cells, judged_only=True)
   # The other blocks share one stream, drawn in the published order; a new block goes at the end.
@@ -437,7 +440,7 @@ async def significance(
     scored = {trace for trace in traces if parts[trace] == part}
     test = f'Plan AUROC, {part} tercile'
     rows += _clustered('Plan AUROC by trace length', test, scored, tasks, rewarded, pc, plan_pairs, auroc, rng)
-  rows += _length_rows(verdicts, supported, tokens, rng)
+  rows += _length_rows(*claim_data, rng)
   rows += _list_rows(multi_gold.read_inputs(lists_dir), rng)
   rows = [
     row for row in rows if {'main' if arm.startswith('main') else arm for arm in (row['a'], row['b'])} <= set(arms)
