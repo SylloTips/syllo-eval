@@ -86,6 +86,21 @@ class BuildSampleGroundTruthsTest(unittest.TestCase):
         {'input_prompt': 'Question', 'claims': [{'id': 'c1', 'text': 'A.'}, {'id': 'c1', 'text': 'B.'}]}
       )
 
+  def test_expected_action_becomes_one_row_and_only_the_four_actions_are_accepted(self) -> None:
+    sample = DatasetJsonSample.model_validate({'input_prompt': 'Question', 'expected_action': 'conflict'})
+
+    ground_truths = build_sample_ground_truths(SAMPLE_ID, sample)
+
+    self.assertEqual([ground_truth.key for ground_truth in ground_truths], [GroundTruthKey.EXPECTED_ACTION.value])
+    self.assertEqual(ground_truths[0].ground_truth_value, {'expected_action': 'conflict'})
+    for action in ('answer', 'gap', 'abstain'):
+      self.assertEqual(
+        DatasetJsonSample.model_validate({'input_prompt': 'Q', 'expected_action': action}).expected_action, action
+      )
+    for action in ('CONFLICT', 'refuse', ''):
+      with self.subTest(action=action), self.assertRaises(ValueError):
+        DatasetJsonSample.model_validate({'input_prompt': 'Question', 'expected_action': action})
+
   def test_blank_expected_output_and_empty_plan_are_skipped(self) -> None:
     sample = DatasetJsonSample(input_prompt='Question', ground_truth_output='   ', plan=[])
 

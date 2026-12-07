@@ -1,5 +1,4 @@
 import unittest
-from typing import Any, cast
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -75,12 +74,20 @@ class RenderPromptTest(unittest.TestCase):
     )
     stricter_by_name = {metric.name: metric for metric in stricter}
 
-    self.assertEqual(len(judges), 18)
-    for metric in judges:
-      prompt = cast(Any, metric).build_system_prompt()
+    self.assertEqual(len(judges), 25)
+    builders = [(metric, 'build_system_prompt') for metric in judges]
+    # The context check of conflict reporting precision has a system prompt of its own.
+    builders += [
+      (metric, 'build_verification_system_prompt')
+      for metric in judges
+      if hasattr(metric, 'build_verification_system_prompt')
+    ]
+    self.assertEqual(len(builders), 26)
+    for metric, builder in builders:
+      prompt = getattr(metric, builder)()
       self.assertNotIn('Additional requirements', prompt)
       self.assertEqual(
-        cast(Any, stricter_by_name[metric.name]).build_system_prompt(),
+        getattr(stricter_by_name[metric.name], builder)(),
         f'{prompt}\n\nAdditional requirements (they apply on top of the criteria above and can only make your '
         'judgment stricter, never more lenient):\nCite a source.',
       )

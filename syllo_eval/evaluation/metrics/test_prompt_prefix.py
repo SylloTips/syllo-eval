@@ -4,6 +4,7 @@ from syllo_eval.evaluation.judge import LlmJudgeRequest
 from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.enterprise import (
   ClaimCitationCoverageClaimLevelJudgeMetric,
+  ConflictReportingPrecisionContextJudgeMetric,
   GroundednessClaimLevelJudgeMetric,
 )
 from syllo_eval.evaluation.metrics.implementations.plan.correctness_judge import PlanCorrectnessJudgeMetric
@@ -74,6 +75,17 @@ class PromptPrefixTest(unittest.IsolatedAsyncioTestCase):
       span(answer=Answer(text='A and B.'), retrieval=_documents('A and B facts')), {}
     )
     self.assert_fixed_text_first(*judge.requests[1:])
+
+    # The conflict reporting calls of two answers: each answer's detection, then its check of the context.
+    actions = {'reasoning': 'r', 'reports_conflict': True, 'reports_gap': False, 'abstains': False}
+    check = {'reasoning': 'r', 'conflicting_items': [1, 2]}
+    judge = Judge(actions, check, actions, check)
+    metric = ConflictReportingPrecisionContextJudgeMetric(judge_client=judge)
+    for text in ('A says 1, B says 2.', 'A says 3, B says 4.'):
+      await metric.compute(span(answer=Answer(text=text), retrieval=_documents(text[:8], text[10:])), {})
+    first_detection, first_check, second_detection, second_check = judge.requests
+    self.assert_fixed_text_first(first_detection, second_detection)
+    self.assert_fixed_text_first(first_check, second_check)
 
 
 if __name__ == '__main__':

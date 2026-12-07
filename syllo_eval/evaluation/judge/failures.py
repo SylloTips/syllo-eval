@@ -38,6 +38,14 @@ def mismatch_kind(response: LlmJudgeResponse, max_output_tokens: int | None) -> 
   return JudgeFailureKind.MISALIGNED
 
 
+def split_judge_usage(result: MetricComputationResult) -> tuple[MetricComputationResult, dict[str, Any]]:
+  """The result without its judge accounting, and that accounting."""
+  metadata = result.metadata or {}
+  usage = {key: value for key, value in metadata.items() if key.startswith('judge_')}
+  rest = {key: value for key, value in metadata.items() if not key.startswith('judge_')}
+  return result.model_copy(update={'metadata': rest or None}), usage
+
+
 def classify_judge_error(error: BaseException, max_output_tokens: int | None = None) -> JudgeFailureKind:
   if isinstance(error, DataMappingError):
     if output_reached_limit(getattr(error, 'usage', None), max_output_tokens):
