@@ -36,17 +36,24 @@ from syllo_eval.model import (
 from syllo_eval.settings import GeminiJudgeSettings, OrbitalsSettings, Settings
 
 import collect
+import input_growth
 from agentevals_baseline import AGENTEVALS_VERSION, AgentEvalsTrajectoryAccuracy
 from analysis import (
   answers,
   attribution,
+  context_length,
+  costs,
+  growth,
   known_order,
+  labels,
+  multi_gold,
   plans,
   power,
   rankings,
   relevance,
   retest,
   scores,
+  significance,
   trace_length,
 )
 from benchmarks import orbitals_claims
@@ -67,7 +74,7 @@ from config import (
 from deepeval_baseline import DEEPEVAL_VERSION, METRIC_KEYS, deepeval_metrics, open_deepeval_judge
 from indexing import pipeline as index_pipeline
 from indexing.embedding import AzureFoundrySettings, Embedder, EmbeddingError, open_embedding_client
-from indexing.vector_store import QdrantSettings, VectorStore, VectorStoreError, open_vector_store
+from indexing.vector_store import QdrantSettings, VectorStore, VectorStoreError, open_search_index, open_vector_store
 from judge import ARMS, JUDGE_OUTCOMES, judge_metrics, open_judge_client
 from manifest import Manifest, StepStatus
 from openevals_baseline import METRIC_KEYS as OPENEVALS_METRIC_KEYS
@@ -158,6 +165,47 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     trace_length.ARMS,
     'RQ3 Trace length: AC against the human grades and PC against the tau2-bench reward, per tercile of trace length.',
   ),
+  'label-agreement': (
+    labels.label_agreement,
+    labels.table,
+    labels.ARMS,
+    'CP against gold-label CP and CR against set recall: Pearson r, Spearman ρ and the mean absolute gap.',
+  ),
+  'costs': (
+    partial(costs.costs, stores_dir=DEFAULT_OUTPUTS),
+    costs.table,
+    costs.ARMS,
+    'RQ3 Cost and latency: judge calls, tokens and cost as designed and as paid, and the latency of each question.',
+  ),
+  'context-length': (
+    context_length.context_length,
+    context_length.table,
+    context_length.ARMS,
+    'RQ3 Fact support as context grows: fact support decisions on ERB per part of the single-call judge input length.',
+  ),
+  'multi-gold': (
+    partial(multi_gold.multi_gold, inputs_dir=multi_gold.INPUTS),
+    multi_gold.table,
+    (),
+    'RQ3 Multi-gold retrieval: gold recall, false accepts, cost and time of each judge on the frozen 80- and '
+    '320-document ERB lists, from the inputs in rq3/multi-gold.',
+  ),
+  'significance': (
+    partial(
+      significance.significance,
+      annotations_dir=DEFAULT_OUTPUTS / 'annotations' / 'erb-task1',
+      rewards_dir=DEFAULT_OUTPUTS / 'tau2',
+      lists_dir=multi_gold.INPUTS,
+    ),
+    significance.table,
+    significance.ARMS,
+    'Paired bootstrap tests of the judge comparisons, with Holm-adjusted p per block.',
+  ),
+}
+_INPUT_GROWTH_STEPS = {
+  'build': 'Draw hard negatives for the configured questions: hybrid search, Jev screen, one shuffled pool each.',
+  'judge': 'Judge the lists with per-document Syllo-eval, Syllo-eval-SC and DeepEval, resuming earlier results.',
+  'analyze': 'Balanced accuracy, CP against the label CP, and agreement with per-document verdicts, per list size.',
 }
 _BENCHMARK_STEPS = {
   'fetch': 'Download the pinned benchmark files, verifying their size and SHA-256.',
@@ -410,18 +458,62 @@ def build_parser() -> argparse.ArgumentParser:
   search.add_argument('--port', type=_positive_int, default=8000, help='Port to listen on (default: 8000).')
   search.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
 
+  growth_command = commands.add_parser(
+    'input-growth', help='RQ3 input growth: contextual precision on retrieved lists of hard negatives of growing size.'
+  )
+  growth_steps = growth_command.add_subparsers(dest='step', required=True)
+  for step, description in _INPUT_GROWTH_STEPS.items():
+    command = growth_steps.add_parser(step, help=description, description=description)
+    command.add_argument('--benchmark', choices=('wixqa', 'erb'), required=True, help='Benchmark of the questions.')
+    command.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
+    command.add_argument(
+      '--output-dir',
+      type=Path,
+      default=DEFAULT_OUTPUTS / 'input-growth',
+      help='Folder of the questions file, <benchmark>.json, and the judgments, <benchmark>-results.jsonl.',
+    )
+    if step == 'build':
+      command.add_argument('--data-dir', type=Path, default=DATA_DIR, help='Folder of the converted benchmarks.')
+    if step in ('judge', 'analyze'):
+      command.add_argument('--sizes', nargs='+', type=_positive_int, help='List sizes to include (default: all).')
+    if step == 'judge':
+      command.add_argument(
+        '--frameworks',
+        nargs='+',
+        choices=input_growth.FRAMEWORKS,
+        default=list(input_growth.FRAMEWORKS),
+        help='Frameworks to run (default: all).',
+      )
+      command.add_argument(
+        '--verdict-store',
+        type=Path,
+        default=DEFAULT_OUTPUTS / 'judge_verdicts.sqlite',
+        help="Per-document verdicts reused across runs (default: the main arm's).",
+      )
+      command.add_argument(
+        '--max-concurrent-requests', type=_positive_int, help="Judge calls at once (default: the judge config's)."
+      )
+    if step == 'analyze':
+      command.add_argument(
+        '--archive', type=Path, nargs='+', help='Original results JSONL files from one historical run.'
+      )
+      command.add_argument('--output', type=Path, help='JSON file of the rows (default: outputs/analysis).')
+
   analyze = commands.add_parser('analyze', help='Compute a results table from the stored judge runs (read-only).')
   analyses = analyze.add_subparsers(dest='analysis', required=True)
   for name, (_, _, arms, description) in _ANALYSES.items():
     command = analyses.add_parser(name, help=description, description=description)
-    default_arms = [arm for arm in ('main', 'sc') if arm in arms]
-    command.add_argument(
-      '--arms',
-      nargs='+',
-      choices=arms,
-      default=default_arms,
-      help=f'Arms to analyze (default: {" ".join(default_arms)}).',
-    )
+    default_arms = list(arms) if name == 'significance' else [arm for arm in ('main', 'sc') if arm in arms]
+    if arms:
+      command.add_argument(
+        '--arms',
+        nargs='+',
+        choices=arms,
+        default=default_arms,
+        help=f'Arms to analyze (default: {" ".join(default_arms)}).',
+      )
+    else:
+      command.set_defaults(arms=())
     command.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
     command.add_argument(
       '--output', type=Path, default=DEFAULT_OUTPUTS / 'analysis' / f'{name}.json', help='JSON file of the rows.'
@@ -487,16 +579,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     return asyncio.run(_judge(args))
   elif args.command == 'analyze':
     return asyncio.run(_analyze(args))
+  elif args.command == 'input-growth':
+    if args.step == 'analyze':
+      return _analyze_input_growth(args)
+    return asyncio.run(_input_growth(args))
   return 0
 
 
 async def _analyze(args: argparse.Namespace) -> int:
   compute, table, *_ = _ANALYSES[args.analysis]
   config = load_config(args.config_dir)
-  load_environment()
   try:
-    async with open_database(Settings()) as db_manager:
-      rows = await compute(db_manager, config.configurations, args.arms)
+    if args.analysis == 'multi-gold':
+      rows = compute(prices=config.models.judge.prices)
+    else:
+      if args.analysis == 'costs':
+        compute = partial(compute, prices=config.models.judge.prices)
+      load_environment()
+      async with open_database(Settings()) as db_manager:
+        rows = await compute(db_manager, config.configurations, args.arms)
   except (ValueError, PersistenceError, psycopg.Error) as error:
     print(f'analyze: failed: {type(error).__name__}: {error}', file=sys.stderr)
     return 1
@@ -504,6 +605,79 @@ async def _analyze(args: argparse.Namespace) -> int:
   args.output.write_text(json.dumps(rows, indent=2) + '\n')
   print('\n'.join(table(rows)))
   print(f'Rows written to {args.output}')
+  return 0
+
+
+async def _input_growth(args: argparse.Namespace) -> int:
+  config = load_config(args.config_dir)
+  growth_config = config.input_growth[args.benchmark]
+  questions_file = args.output_dir / f'{args.benchmark}.json'
+  results_file = args.output_dir / f'{args.benchmark}-results.jsonl'
+  load_environment()
+  if args.step == 'build':
+    source = config.benchmarks[args.benchmark]
+    foundry, typesafe = AzureFoundrySettings(), input_growth.TypeSafeSettings()
+    if foundry.base_url is None or foundry.api_key is None or typesafe.api_key is None:
+      print('build needs AZURE_FOUNDRY_BASE_URL, AZURE_FOUNDRY_API_KEY and TYPESAFE_API_KEY.', file=sys.stderr)
+      return 2
+    try:
+      async with open_database(Settings()) as db_manager:
+        questions = await input_growth.load_questions(db_manager, args.benchmark, source, growth_config, args.data_dir)
+      async with (
+        open_search_index(QdrantSettings(), index_pipeline.collection_name(source)) as index,
+        open_embedding_client(config.models.embedding, foundry) as embedder,
+        input_growth.open_jev_client(typesafe) as jev,
+      ):
+        questions = await input_growth.build(questions, growth_config, source.dataset_name, index, embedder, jev)
+    except (ValueError, PersistenceError, psycopg.Error, EmbeddingError, VectorStoreError, httpx.HTTPError) as error:
+      print(f'input-growth build: failed: {type(error).__name__}: {error}', file=sys.stderr)
+      return 1
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    questions_file.write_text(json.dumps(questions, ensure_ascii=False))
+    screened = sum(question['screened'] for question in questions)
+    print(f'{args.benchmark}: {len(questions)} questions, {screened} documents screened; written to {questions_file}')
+    return 0
+  judge_config = config.models.judge
+  if args.max_concurrent_requests:
+    judge_config = judge_config.model_copy(update={'max_concurrent_requests': args.max_concurrent_requests})
+  unknown = sorted(set(args.sizes or ()) - set(growth_config.sizes))
+  if unknown:
+    print(f'Not list sizes of {args.benchmark} in configs/input_growth.yaml: {unknown}', file=sys.stderr)
+    return 2
+  judged = await input_growth.judge(
+    json.loads(questions_file.read_text()),
+    args.sizes or growth_config.sizes,
+    args.frameworks,
+    results_file,
+    judge_config,
+    GeminiJudgeSettings(),
+    args.verdict_store,
+  )
+  print(f'{args.benchmark}: {judged} units judged; written to {results_file}')
+  return 0
+
+
+def _analyze_input_growth(args: argparse.Namespace) -> int:
+  results = args.archive or [args.output_dir / f'{args.benchmark}-results.jsonl']
+  try:
+    records = [json.loads(line) for path in results for line in path.read_text().splitlines()]
+    if args.archive:
+      rows = growth.archived_rows(records, args.sizes or ())
+    else:
+      configured_sizes = load_config(args.config_dir).input_growth[args.benchmark].sizes
+      sizes = args.sizes or configured_sizes
+      if unknown := sorted(set(sizes) - set(configured_sizes)):
+        raise ValueError(f'not list sizes of {args.benchmark} in configs/input_growth.yaml: {unknown}')
+      questions = json.loads((args.output_dir / f'{args.benchmark}.json').read_text())
+      rows = growth.rows(questions, records, sizes)
+  except (OSError, ValueError) as error:
+    print(f'input-growth analyze: failed: {error}', file=sys.stderr)
+    return 1
+  output = args.output or DEFAULT_OUTPUTS / 'analysis' / f'input-growth-{args.benchmark}.json'
+  output.parent.mkdir(parents=True, exist_ok=True)
+  output.write_text(json.dumps(rows, indent=2) + '\n')
+  print('\n'.join(growth.table(rows)))
+  print(f'Rows written to {output}')
   return 0
 
 

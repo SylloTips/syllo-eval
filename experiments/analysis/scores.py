@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from statistics import mean
 from typing import Any
 from uuid import UUID
@@ -23,7 +23,7 @@ from ablation_metrics import (
   RetrievedSetRecall,
 )
 from agentevals_baseline import AgentEvalsTrajectoryAccuracy
-from analysis.relevance import CP_METRICS
+from analysis.relevance import CP_METRICS, search_rankings
 from analysis.runs import (
   REPORTED_AGENTS,
   JudgeRun,
@@ -42,17 +42,36 @@ from openevals_baseline import (
   OpenEvalsOrbitalsClaimsGroundedness,
   OpenEvalsPlanAdherence,
 )
+from promptfoo_baseline import (
+  PromptfooFactuality,
+  PromptfooGoldClaimsContextRecall,
+  PromptfooOrbitalsClaimsContextRecall,
+)
+from strands_baseline import StrandsCorrectness, StrandsGoalSuccess
 
-ARMS = ('main', 'sc', 'wt', 'deepeval', 'agentevals', 'openevals')
+ARMS = ('main', 'sc', 'wt', 'deepeval', 'agentevals', 'openevals', 'promptfoo', 'strands')
 COLUMNS = ('PC', 'AC', 'CP', 'Gold CP', 'CR', 'R', 'R on CR', 'NDCG@10')
 LABELS = {
   **{
     metric.metric_name: 'PC'
-    for metric in (PlanCorrectnessJudgeMetric, PlanCorrectnessWT, AgentEvalsTrajectoryAccuracy, OpenEvalsPlanAdherence)
+    for metric in (
+      PlanCorrectnessJudgeMetric,
+      PlanCorrectnessWT,
+      AgentEvalsTrajectoryAccuracy,
+      OpenEvalsPlanAdherence,
+      StrandsGoalSuccess,
+    )
   },
   **{
     metric.metric_name: 'AC'
-    for metric in (AnswerCorrectnessJudgeMetric, AnswerCorrectnessWT, DeepEvalAnswerCorrectness, OpenEvalsCorrectness)
+    for metric in (
+      AnswerCorrectnessJudgeMetric,
+      AnswerCorrectnessWT,
+      DeepEvalAnswerCorrectness,
+      OpenEvalsCorrectness,
+      PromptfooFactuality,
+      StrandsCorrectness,
+    )
   },
   **{metric: 'CP' for metric in CP_METRICS},
   **{
@@ -64,6 +83,8 @@ LABELS = {
       DeepEvalGoldClaimsContextualRecall,
       OpenEvalsGoldClaimsGroundedness,
       OpenEvalsOrbitalsClaimsGroundedness,
+      PromptfooGoldClaimsContextRecall,
+      PromptfooOrbitalsClaimsContextRecall,
     )
   },
 }
@@ -105,7 +126,11 @@ def question_scores(
     values: list[float] = []
     for computation in group:
       if computation.status is MetricComputationStatus.COMPLETED and computation.score is not None:
-        values.append(gold_cp(computation, gold[sample_id]) if label == 'Gold CP' else computation.score)
+        values.append(
+          gold_cp((ranking['ranked_ids'] for ranking in search_rankings(computation.metadata or {})), gold[sample_id])
+          if label == 'Gold CP'
+          else computation.score
+        )
       elif computation.status is MetricComputationStatus.FAILED:
         require_judge_outcome(computation)
     skips = [c.error_message or '' for c in group if c.status is MetricComputationStatus.SKIPPED]
@@ -116,16 +141,15 @@ def question_scores(
   return dict(scores)
 
 
-def gold_cp(computation: MetricComputation, relevant: frozenset[str]) -> float:
-  metadata = computation.metadata or {}
+def gold_cp(rankings: Iterable[Sequence[str]], relevant: frozenset[str]) -> float:
   return mean(
     ContextualPrecisionDocumentJudgeMetric._score(
       [
         ContextualPrecisionJudgment(rank=rank, retrieved_id=item, relevant=item in relevant, reasoning='')
-        for rank, item in enumerate(ranking['ranked_ids'], 1)
+        for rank, item in enumerate(ranking, 1)
       ]
     )[0]
-    for ranking in metadata.get('rankings') or [metadata]
+    for ranking in rankings
   )
 
 

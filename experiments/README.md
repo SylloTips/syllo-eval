@@ -10,7 +10,8 @@ traces that the whole-trace ablation reads (`ablation_metrics.py`), the failures
 the judge runs the analysis reads (`analysis/`). It relies on `datasets.get_by_name`, `samples.list_by_dataset`,
 `ground_truths.list_by_key`, `ground_truths.bulk_create`, `spans.list_by_trace`, `evaluation_runs.list_runs`,
 `evaluation_run_samples.list_by_evaluation_run` and `metric_computations.list_by_evaluation_run`. The analysis also
-reads the start time of search spans with SQL, which no repository returns.
+reads the start time of search spans with SQL, which no repository returns, and input growth reads its template search
+spans the same way.
 
 The ablations and the DeepEval, AgentEvals, OpenEvals, promptfoo and Strands Evals baselines also rely on a few library
 internals:
@@ -43,7 +44,7 @@ of the trace it assesses. The paper asks three questions:
 |---|---|---|---|
 | RQ1 | Do the judges agree with human and benchmark references? | judge decisions vs. gold documents and facts; answer grades vs. two annotators; plan grades vs. task rewards | Table 2 |
 | RQ2 | Do the metrics rank agents of different quality correctly? | Kendall τ against reference rankings; significant pairs; configurations degraded on purpose | Table 3 |
-| RQ3 | Do the judges stay accurate, and affordable, as inputs grow? | retrieved lists of 5–80 documents; trace-length terciles and padding up to 128k tokens; judge cost | Table 4 |
+| RQ3 | Do the judges stay accurate, and affordable, as inputs grow? | retrieved lists of 5–320 documents; trace-length terciles and padding up to 128k tokens; judge cost | Table 4 |
 
 - **Benchmarks:** EnterpriseRAG-Bench (ERB), WixQA and τ²-bench retail.
 - **Agents:** a Dify ReAct agent, a smolagents CodeAgent, Open Deep Research and LangChain's deep agent, plus
@@ -81,10 +82,12 @@ expected output of each step.
 | `dify/` | the Dify agent's DSL, configuration guide, and the Compose override that runs Dify beside Phoenix |
 | `indexing/` | the search indexes of the ERB and WixQA knowledge bases: embedding model, Qdrant vector store, pipeline |
 | `search_tool/` | the agents' search tool: an MCP server over the search index of one knowledge base |
+| `input_growth.py` | RQ3's lists of hard negatives and their judging (see Input growth) |
 | `scripts/` | `index-benchmark.sh`, which launches the indexing of one knowledge base; `setup-tau2.sh` and `setup-strands.sh`, which create the τ²-bench and Strands Evals environments; `dify.sh`, which runs Dify; `dify-patch-plugins.sh`, which adapts Dify's plugins to GPT models and token counting |
 | `docker-compose.yml`, `Dockerfile` | the campaign environment (see Setup) |
 | `analysis/` | the results tables, computed from the stored judge runs (see Analysis) |
 | `tests/` | tests on synthetic data; `ImportBenchmarkTest` and `QdrantServerTest` also write to the configured database and Qdrant (see Verification) |
+| `rq3/multi-gold/` | the frozen RQ3 multi-gold lists and their verdicts, the inputs of `multi-gold` (see its README) |
 | `outputs/` | gitignored: manifest, raw trace exports, τ²-bench simulations and rewards, computations, annotation packets, stored CP, OpenEvals and promptfoo relevance verdicts, promptfoo's files |
 | `data/` | gitignored: benchmark downloads and search indexes |
 
@@ -891,11 +894,65 @@ poetry run syllo-exp collect --configuration tau2/llm-agent/gpt/trial-1 --max-co
   apart (60). Any other failure fails the sample at once. A cancelled call stops its process, which still exports the
   spans it has.
 
+## Input growth
+
+RQ3 measures whether contextual precision holds as the judged list grows.
+[`configs/input_growth.yaml`](configs/input_growth.yaml) pins, per benchmark, questions with exactly one gold document
+by `sample_key`, the cohort of each, the list sizes and the search depth. `absent` lists hold hard negatives only;
+`first`, `middle` and `last` lists put the gold document at index 0, n // 2 or n − 1.
+
+```bash
+poetry run syllo-exp input-growth build --benchmark wixqa     # questions, templates and pools of hard negatives
+poetry run syllo-exp input-growth judge --benchmark wixqa --sizes 80
+poetry run syllo-exp input-growth analyze --benchmark wixqa
+```
+
+- **Build** reads each question with its expected answer, gold document and template: its first search span with
+  available documents, in the earliest run that has one. It ranks the knowledge base with the search tool's hybrid
+  search, fusing the first `search_depth` documents of each ranking and keeping `candidates`. It then screens them in
+  rank order, 80 at a time, with TypeSafe's Jev (`TYPESAFE_API_KEY`), until the pool is as large as the longest list.
+  - A document is a hard negative when all three of Jev's questions score below 0.3: does it support the expected
+    answer, apply to the question, answer it.
+  - The pool keeps the first hard negatives in rank order, shuffled once with the sample id as seed. Every list is a
+    prefix of it, so the lists of one question nest.
+  - A question short of hard negatives stops the build: replace it in the config.
+  - It writes `outputs/input-growth/<benchmark>.json`, with the Jev scores of the gold and of every pooled document.
+- **Judge** builds each list in memory: the template span with one selected result holding the list. Syllo-eval-SC
+  and DeepEval score each list. Per-document Syllo-eval judges each document of a question once, in a list of one, and
+  its verdicts make every list.
+  - Per-document verdicts go through the main arm's verdict store (`--verdict-store`), so verdicts the campaign
+    already holds are reused, with their usage.
+  - It appends one line per unit to `<benchmark>-results.jsonl` and skips units that completed or failed with an
+    outcome of the judge, so it resumes. A list verdict belongs to the exact ordered document IDs. Rebuilding the
+    pool allows changed lists to be scored again under the same benchmark and list size.
+  - `--sizes` limits the lists judged; `--max-concurrent-requests` overrides the judge's concurrency.
+- **Analyze** reports, per framework, size and cohort (and all cohorts):
+  - sensitivity on gold documents, specificity on negatives, and balanced accuracy with a 95% CI from a question
+    bootstrap (10,000 resamples, seed 0);
+  - completed-list balanced accuracy, completed lists and usable verdicts;
+  - the share of lists whose CP equals the label CP, and the mean absolute error;
+  - for SC and DeepEval, the share of decisions that agree with the per-document verdicts.
+
+  A failed list counts every decision as wrong and has no CP. The rows go to
+  `outputs/analysis/input-growth-<benchmark>.json`.
+
+Pass the original judge outputs to `input-growth analyze --archive FILE [FILE ...]` to reproduce a historical run.
+The ordered IDs and gold flags in the original records identify the lists. Use `--output FILE` to save each run
+separately. For the preliminary results use the `all` cohort. With multiple list sizes, `n=all` pools the decisions
+and resamples all lists of a question together.
+
+| Historical run | Files under `outputs/rq3-input-growth/` | List sizes |
+|---|---|---|
+| WixQA pilot | `pilot-results.jsonl` | All |
+| WixQA full run | `pilot-results.jsonl`, `n80-results.jsonl`, `perdoc-results.jsonl` | `--sizes 80` |
+| ERB pilot (~500k tokens) | `erb/erb-results.jsonl` | All |
+| ERB stress test (~800k tokens) | `erb-800k/results.jsonl`, `erb-800k/results-deepeval.jsonl` | All |
+
 ## Analysis
 
 `syllo-exp analyze <table>` computes a results table from the completed judge runs, prints it and writes its rows to
 `outputs/analysis/<table>.json`. It reads the finished runs by the `configuration`, `arm` and `repetition` that the
-`judge`, `deepeval`, `agentevals` and `openevals` steps record in each run's metadata, leaving out pilots and the Open
+`judge`, `deepeval`, `agentevals`, `openevals`, `promptfoo` and `strands` steps record in each run's metadata, leaving out pilots and the Open
 Deep Research runs, which the paper does not report. The runs of one configuration, arm and
 repetition (a first attempt, its retries, or several DeepEval runs) form a chain: each sample counts in the latest run
 that completed it with the analyzed metric, as for a judge step's retries. A chain over two source runs stops the
@@ -903,7 +960,7 @@ analysis. It only reads: run it with `PGOPTIONS='-c default_transaction_read_onl
 write.
 
 - `relevance` (RQ1 Relevance) compares the contextual precision decisions of the selected arms (`--arms`: `main`, `sc`,
-  `deepeval`, `openevals`; default `main sc`) with the gold documents, as METHODOLOGY's *RQ1 references* define them:
+  `deepeval`, `openevals`, `promptfoo`; default `main sc`) with the gold documents, as METHODOLOGY's *RQ1 references* define them:
   - one decision per configuration, question and document, from the document's first search in time order;
   - a unit failed with an outcome of the judge counts each document of its ranking, read from the NDCG@10 of the
     source run, as a wrong decision; any other failure stops the analysis;
@@ -912,20 +969,20 @@ write.
   It reports, per run, the questions, the gold and other documents with the share of each that the judge accepts, and
   Cohen's κ. A `<benchmark>/reported` row per arm and repetition pools the six configurations.
 - `attribution` (RQ1 Fact Support) compares the contextual recall decisions on ERB's gold facts (Basic and Semantic
-  questions; `--arms`: `main`, `sc`, `deepeval`, `openevals`) with whether each fact's gold document is in the trace's
+  questions; `--arms`: `main`, `sc`, `deepeval`, `openevals`, `promptfoo`) with whether each fact's gold document is in the trace's
   retrieved evidence, read from the source run's set recall: one decision per configuration, question and fact. A fact
   of a trace that retrieved nothing is unsupported and rejected without a judge call, as contextual recall scores it 0;
   the `unjudged` count reports those decisions. A unit failed with an outcome of the judge counts each fact of its
   ground truth as a wrong decision. Its rows have the shape of `relevance`'s, with supported and unsupported facts in
   place of gold and other documents.
-- `plans` (RQ1 Plans; `--arms`: `main`, `wt`, `agentevals`, `openevals`) compares Plan Correctness, or a baseline's
+- `plans` (RQ1 Plans; `--arms`: `main`, `wt`, `agentevals`, `openevals`, `strands`) compares Plan Correctness, or a baseline's
   plan score (1.0 or 0.0), with τ²-bench's reward, read with its action checks from
   `outputs/tau2/<collection run>/rewards.jsonl` (each sample's latest attempt). Per run, per agent model and pooled, it
   gives the AUROC of Plan Correctness and of a deterministic baseline, 1 − the normalized edit distance between the
   executed tool calls (name and arguments) and the expected plan, on the trajectories Plan Correctness scored; tied
   scores count half. It also counts the rewarded trajectories that fail τ²-bench's action check, which deviate from the
   reference, with both metrics' mean on them.
-- `answers` (RQ1 Answers; `--arms`: `main`, `wt`, `deepeval`, `openevals`) compares Answer Correctness with the human
+- `answers` (RQ1 Answers; `--arms`: `main`, `wt`, `deepeval`, `openevals`, `promptfoo`, `strands`) compares Answer Correctness with the human
   grades of the 180 annotated ERB answers, read from `outputs/annotations/erb-task1/`: the four annotators' exports
   (`erb-task1-<A-D>-*.json`), the tie-break file (`erb-task1-ties-*.json`), the packet they graded
   (`task1-items.json`, whose SHA-256 each of them names), and the coordinator's key (`coordinator-key.csv`) and
@@ -942,24 +999,25 @@ write.
   per-question CP, CR, AC and PC scores of `scores`, pooled per benchmark over the six configurations (and τ²-bench's
   for PC). A `mean` row per benchmark and measure averages the three pairs once all three are in.
 - `scores` (Table 3) gives each run's configuration scores (`--arms`: `main`, `sc`, `wt`, `deepeval`, `agentevals`,
-  `openevals`), the mean of its per-question scores, as METHODOLOGY's *Aggregation* defines them, with the number of
+  `openevals`, `promptfoo`, `strands`), the mean of its per-question scores, as METHODOLOGY's *Aggregation* defines them, with the number of
   questions behind each; R and NDCG@10 come from the source run. `Gold CP` scores each ranking of NDCG@10 with CP's
   formula, the gold documents being the relevant ones, on NDCG@10's questions. `R on CR` is R over the questions CR
   scores, such as ERB's Basic and Semantic questions; its count matches CR's when every such question has an R. The run
   report's score statistics pool every computation instead, so they weigh a question by its number of searches and are
   not these scores. Printed values round half up, as the paper does.
-- `rankings` (RQ2; `--arms`: `main`, `sc`, `deepeval`, `openevals`) ranks the six reported configurations of each
+- `rankings` (RQ2; `--arms`: `main`, `sc`, `deepeval`, `openevals`, `promptfoo`, `strands`) ranks the six reported configurations of each
   benchmark, arm and repetition by their `scores` (Table 3) for AC, CP, `Gold CP`, CR, R, `R on CR` and NDCG@10, each
   with its number of questions. Kendall τ-b compares each ranking with its reference from *RQ2 references*: CP's with
   `Gold CP`'s and NDCG@10's, CR's with R's and with `R on CR`'s. Tied scores share a rank. A configuration without a
-  run, or without scores for the metric, shows –, and leaves the metric and its reference without τ.
-- `power` (RQ2 Discriminative power; `--arms`: `main`, `sc`, `deepeval`, `openevals`) gives, for each benchmark, arm,
+  run, or without scores for the metric, shows –, and leaves the metric and its reference without τ. The
+  six-configuration τ-b is descriptive.
+- `power` (RQ2 Discriminative power; `--arms`: `main`, `sc`, `deepeval`, `openevals`, `promptfoo`, `strands`) gives, for each benchmark, arm,
   repetition and metric of `rankings`, the share of the 15 pairs of the six configurations whose scores differ
   significantly, as METHODOLOGY's *RQ2 references* define it: a paired bootstrap of each pair's per-question
   differences, on the questions both configurations scored, with a fixed seed, then Holm's correction over the 15
   p-values. The JSON rows hold each pair's question count, mean difference, p and corrected p. A pair with fewer
   than two shared questions has no p, and leaves the metric's power empty.
-- `answer-rankings` (RQ2 Answers; `--arms`: `main`, `wt`, `deepeval`, `openevals`) reads the annotations as `answers`
+- `answer-rankings` (RQ2 Answers; `--arms`: `main`, `wt`, `deepeval`, `openevals`, `promptfoo`, `strands`) reads the annotations as `answers`
   does and keeps AC to the 30 annotated ERB questions. For the final grades and for each arm and repetition, it gives
   each configuration's mean over its annotated answers, with their number and its rank, and the discriminative power as
   `power` computes it; for AC, Kendall τ-b compares its ranking with the final grades'. A configuration with fewer
@@ -969,14 +1027,58 @@ write.
   at f = 0, 0.25 and 0.5, Kendall τ-b against the known order f = 0 ≻ 0.25 ≻ 0.5, and the relative drop from f = 0 to
   f = 0.5, which compares how much the retrieval metrics and AC fall. R and NDCG@10 check that the swap took effect:
   below τ-b = 1, the degraded runs must be collected again. They are read on every question of the collection run,
-  not only on those the judge run completed, so the check does not depend on the judge's coverage.
-- `trace-length` (RQ3 Trace length; `--arms`: `main`, `wt`, `deepeval`, `agentevals`, `openevals`) splits the 180
+  not only on those the judge run completed, so the check does not depend on the judge's coverage. The three-point τ-b
+  and relative drops have no intervals or tests.
+- `trace-length` (RQ3 Trace length; `--arms`: `main`, `wt`, `deepeval`, `agentevals`, `openevals`, `promptfoo`,
+  `strands`) splits the 180
   annotated ERB answers and the τ²-bench trajectories into three parts of equal size by the input tokens of their WT
   unit (`judge_usage.input_tokens`: the rendered whole trace and the prompt), whatever `--arms` selects; units that
   overflowed the judge's context window have no count and sort last. In each part and for each arm and repetition, it
   gives `answers`' Spearman ρ of AC against the final grades and `plans`' AUROC of PC and of matching against the
   reward, with the scored items and the positives (answers graded correct, rewarded trajectories) among them. WT's
   failed units have no score, so its long part can hold fewer scored answers than main's.
+- `label-agreement` (`--arms`: `main`, `sc`, `deepeval`, `openevals`, `promptfoo`) compares each run's per-question
+  scores with their label-based counterparts on ERB and WixQA: CP with gold-label CP, the judge's own rankings scored
+  with CP's formula, the gold documents being the relevant ones; CR with set recall (WixQA's CR on the Orbitals
+  claims). Per configuration, and as the mean of the six, it gives Pearson's r, Spearman's ρ and the mean absolute
+  gap on the questions with retrieval and, in brackets, on all questions, where a question without retrieval scores 0
+  on both. Quote the retrieval-only values for agreement. Shared zero pairs can inflate the bracketed correlations.
+  Questions without gold documents are left out of CP.
+- `context-length` (RQ3 Fact support as context grows; `--arms`: `main`, `sc`, `deepeval`, `openevals`, `promptfoo`)
+  splits the ERB traces the single-call judge scored by its input tokens (`judge_usage.input_tokens` of its contextual
+  recall unit): below 40k, 40k–160k and above 160k. On the facts of those traces, it gives each arm's `attribution`
+  decisions against the retrieval of the fact's gold document: Cohen's κ, the false-positive rate (unsupported facts
+  accepted) and the false-negative rate (supported facts rejected), with the share of unsupported facts. Every arm must
+  decide every fact the single-call judge decided.
+- `costs` (RQ3 Cost; `--arms`: any) prices the judge usage of each reported run's latest attempts at
+  `judge.prices` in `configs/models.yaml`. Designed cost prices every unit's `judge_usage` as if no verdict were
+  reused. Paid cost subtracts the verdicts a configuration reused from an earlier one, read from
+  `outputs/judge_verdicts.sqlite`, `outputs/openevals_verdicts.sqlite` and `outputs/promptfoo_verdicts.sqlite`.
+  Rows give calls and tokens per judged question for each metric, per question for all metrics together, and the
+  latency of the chain's first run over the most metrics, per configuration and pooled over each benchmark's
+  reported configurations. The CP reuse table uses the latest attempts and shows US dollars per judged question.
+  The all-benchmark totals sum full-precision costs before rounding.
+- `significance` (`--arms`: any, default all) runs paired bootstrap tests (10,000 resamples, seed 0, percentile
+  intervals, two-sided p) over questions or τ²-bench tasks: RQ1 κ and acceptance differences per task (relevance
+  on ERB and WixQA, fact support on ERB), on all facts and on judged facts only, with Syllo-eval runs 2 and 3 at raw p;
+  ρ with the label-based scores of `label-agreement`; answer ρ on the 180 graded answers and on the 145 that WT scored
+  (OpenEvals there at raw p); plan AUROC; answer and plan terciles of trace length; and fact support κ by context
+  length, where a resampled question brings all its in-bin traces and facts. Each RQ1 task draws its resamples from
+  the seed; the other blocks share one stream in that order, so a new block goes at the end. The resamples depend only
+  on the items the published arms share, which promptfoo and Strands must cover, so adding an arm never moves a
+  published estimate or raw p. Each block's comparisons between the selected
+  arms form one Holm family, so adding an arm enlarges it; without promptfoo and Strands, the families are the published
+  ones. Each row names the strongest external judge of its test among them. Its last block compares gold recall at 80
+  and 320 documents and non-gold accepts at 320 on all 41 `multi-gold` lists, counting failures as zero for both
+  outcomes.
+- `multi-gold` (RQ3 Multi-gold retrieval; no `--arms`, no database) reads the frozen lists and verdicts in
+  [`rq3/multi-gold/`](rq3/multi-gold/README.md) and gives, per judge and list size, the usable lists, golds and
+  non-golds accepted, CP from the verdicts against CP from the labels, gold recall by third of the list, and the paid
+  calls with latency and designed and paid cost at `judge.prices`. End-to-end gold recall averages over all 41
+  questions, with zero recall for a failed list. Its 12 exploratory paired comparisons of per-question gold recall
+  pair only lists both sides scored, with unadjusted percentile intervals (10,000 resamples over questions), raw
+  sign-test p-values and each question left out once; between-judge tests are the Holm-adjusted `RQ3 lists` block of
+  `significance`. It also summarizes the gold review, the blind labels and DeepEval's accepted distractors.
 
 ## Verification
 
@@ -1025,7 +1127,8 @@ The parent project's `poetry run ruff check .` and `poetry run ruff format .` al
    - the OpenEvals baseline (`syllo-exp openevals`);
    - the promptfoo baseline, on the ERB and WixQA runs (`syllo-exp promptfoo`);
    - the Strands Evals baseline (`syllo-exp strands`).
-3. **Construct.** RQ3 lists and padded traces are imported as new traces.
+3. **Construct.** RQ3 lists are built in memory from stored search spans (`syllo-exp input-growth`); padded traces are
+   imported as new traces.
 4. **Annotate.** Humans grade 240 answers and verify ERB facts.
 5. **Analyze.** Tables 2–4 and every red placeholder are regenerated from the exports.
 

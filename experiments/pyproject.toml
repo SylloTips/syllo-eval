@@ -19,6 +19,7 @@ packages = [
   {include = "deepeval_baseline.py"},
   {include = "deepeval_env.py"},
   {include = "indexing"},
+  {include = "input_growth.py"},
   {include = "search_tool"},
   {include = "judge.py"},
   {include = "judge_worker.py"},

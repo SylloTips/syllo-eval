@@ -1,0 +1,81 @@
+# RQ3 input growth (`syllo-exp input-growth`): questions with one gold document, by the benchmark's sample_key.
+# absent: lists of hard negatives only; first, middle, last: where the gold document goes in every list.
+# sizes: the list lengths; the pool of hard negatives holds as many as the longest list.
+# search_depth: documents fetched from each ranking of the hybrid search; candidates: the fused documents screened.
+wixqa:
+  sizes: [5, 10, 20, 40, 80]
+  search_depth: 1000
+  candidates: 400
+  questions:
+    absent: [
+    'wixqa_expertwritten/002', 'wixqa_expertwritten/004', 'wixqa_expertwritten/006', 'wixqa_expertwritten/020',
+    'wixqa_expertwritten/024', 'wixqa_expertwritten/031', 'wixqa_expertwritten/036', 'wixqa_expertwritten/045',
+    'wixqa_expertwritten/046', 'wixqa_expertwritten/051', 'wixqa_expertwritten/052', 'wixqa_expertwritten/055',
+    'wixqa_expertwritten/056', 'wixqa_expertwritten/069', 'wixqa_expertwritten/070', 'wixqa_expertwritten/076',
+    'wixqa_expertwritten/077', 'wixqa_expertwritten/083', 'wixqa_expertwritten/084', 'wixqa_expertwritten/085',
+    'wixqa_expertwritten/091', 'wixqa_expertwritten/092', 'wixqa_expertwritten/100', 'wixqa_expertwritten/101',
+    'wixqa_expertwritten/109', 'wixqa_expertwritten/110', 'wixqa_expertwritten/113', 'wixqa_expertwritten/115',
+    'wixqa_expertwritten/123', 'wixqa_expertwritten/126', 'wixqa_expertwritten/129', 'wixqa_expertwritten/131',
+    'wixqa_expertwritten/132', 'wixqa_expertwritten/134', 'wixqa_expertwritten/143', 'wixqa_expertwritten/146',
+    'wixqa_expertwritten/148', 'wixqa_expertwritten/149', 'wixqa_expertwritten/151', 'wixqa_expertwritten/157',
+    'wixqa_expertwritten/161', 'wixqa_expertwritten/162', 'wixqa_expertwritten/164', 'wixqa_expertwritten/165',
+    'wixqa_expertwritten/167', 'wixqa_expertwritten/181', 'wixqa_expertwritten/190', 'wixqa_expertwritten/191',
+    'wixqa_simulated/001', 'wixqa_simulated/009', 'wixqa_simulated/021', 'wixqa_simulated/022', 'wixqa_simulated/024',
+    'wixqa_simulated/029', 'wixqa_simulated/030', 'wixqa_simulated/032', 'wixqa_simulated/034', 'wixqa_simulated/040',
+    'wixqa_simulated/045', 'wixqa_simulated/051', 'wixqa_simulated/053', 'wixqa_simulated/054', 'wixqa_simulated/057',
+    'wixqa_simulated/058', 'wixqa_simulated/059', 'wixqa_simulated/067', 'wixqa_simulated/070', 'wixqa_simulated/072',
+    'wixqa_simulated/078', 'wixqa_simulated/080', 'wixqa_simulated/084', 'wixqa_simulated/090', 'wixqa_simulated/093',
+    'wixqa_simulated/096', 'wixqa_simulated/103', 'wixqa_simulated/105', 'wixqa_simulated/106', 'wixqa_simulated/108',
+    'wixqa_simulated/113', 'wixqa_simulated/118', 'wixqa_simulated/119', 'wixqa_simulated/135', 'wixqa_simulated/140',
+    'wixqa_simulated/146', 'wixqa_simulated/147', 'wixqa_simulated/148', 'wixqa_simulated/150', 'wixqa_simulated/157',
+    'wixqa_simulated/158', 'wixqa_simulated/162', 'wixqa_simulated/165', 'wixqa_simulated/166', 'wixqa_simulated/168',
+    'wixqa_simulated/173', 'wixqa_simulated/174', 'wixqa_simulated/176', 'wixqa_simulated/177', 'wixqa_simulated/184',
+    'wixqa_simulated/185', 'wixqa_simulated/191',
+    ]
+    first: [
+    'wixqa_expertwritten/001', 'wixqa_expertwritten/026', 'wixqa_expertwritten/035', 'wixqa_expertwritten/040',
+    'wixqa_expertwritten/054', 'wixqa_expertwritten/078', 'wixqa_expertwritten/122', 'wixqa_expertwritten/135',
+    'wixqa_expertwritten/144', 'wixqa_expertwritten/145', 'wixqa_expertwritten/156', 'wixqa_expertwritten/163',
+    'wixqa_expertwritten/180', 'wixqa_expertwritten/192', 'wixqa_expertwritten/197', 'wixqa_simulated/020',
+    'wixqa_simulated/025', 'wixqa_simulated/037', 'wixqa_simulated/052', 'wixqa_simulated/056', 'wixqa_simulated/064',
+    'wixqa_simulated/073', 'wixqa_simulated/081', 'wixqa_simulated/086', 'wixqa_simulated/089', 'wixqa_simulated/095',
+    'wixqa_simulated/097', 'wixqa_simulated/120', 'wixqa_simulated/126', 'wixqa_simulated/129', 'wixqa_simulated/142',
+    'wixqa_simulated/145', 'wixqa_simulated/169', 'wixqa_simulated/183',
+    ]
+    middle: [
+    'wixqa_expertwritten/000', 'wixqa_expertwritten/017', 'wixqa_expertwritten/018', 'wixqa_expertwritten/065',
+    'wixqa_expertwritten/079', 'wixqa_expertwritten/080', 'wixqa_expertwritten/139', 'wixqa_expertwritten/142',
+    'wixqa_expertwritten/152', 'wixqa_expertwritten/172', 'wixqa_expertwritten/188', 'wixqa_simulated/004',
+    'wixqa_simulated/010', 'wixqa_simulated/014', 'wixqa_simulated/015', 'wixqa_simulated/019', 'wixqa_simulated/028',
+    'wixqa_simulated/035', 'wixqa_simulated/047', 'wixqa_simulated/062', 'wixqa_simulated/063', 'wixqa_simulated/065',
+    'wixqa_simulated/077', 'wixqa_simulated/094', 'wixqa_simulated/102', 'wixqa_simulated/110', 'wixqa_simulated/116',
+    'wixqa_simulated/124', 'wixqa_simulated/139', 'wixqa_simulated/151', 'wixqa_simulated/180', 'wixqa_simulated/187',
+    'wixqa_simulated/199',
+    ]
+    last: [
+    'wixqa_expertwritten/059', 'wixqa_expertwritten/060', 'wixqa_expertwritten/072', 'wixqa_expertwritten/096',
+    'wixqa_expertwritten/107', 'wixqa_expertwritten/117', 'wixqa_expertwritten/160', 'wixqa_expertwritten/166',
+    'wixqa_expertwritten/178', 'wixqa_expertwritten/179', 'wixqa_expertwritten/182', 'wixqa_simulated/000',
+    'wixqa_simulated/005', 'wixqa_simulated/031', 'wixqa_simulated/042', 'wixqa_simulated/043', 'wixqa_simulated/066',
+    'wixqa_simulated/069', 'wixqa_simulated/083', 'wixqa_simulated/099', 'wixqa_simulated/122', 'wixqa_simulated/123',
+    'wixqa_simulated/130', 'wixqa_simulated/136', 'wixqa_simulated/152', 'wixqa_simulated/154', 'wixqa_simulated/155',
+    'wixqa_simulated/163', 'wixqa_simulated/170', 'wixqa_simulated/171', 'wixqa_simulated/188', 'wixqa_simulated/190',
+    'wixqa_simulated/197',
+    ]
+erb:
+  sizes: [320]
+  search_depth: 2000
+  candidates: 1500
+  questions:
+    absent: [
+    'qst_0020', 'qst_0216', 'qst_0244', 'qst_0383',
+    ]
+    first: [
+    'qst_0062', 'qst_0284',
+    ]
+    middle: [
+    'qst_0054', 'qst_0382',
+    ]
+    last: [
+    'qst_0059', 'qst_0272',
+    ]
