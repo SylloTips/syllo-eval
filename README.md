@@ -466,9 +466,6 @@ Metric computations, and the judge calls they make, can share state for one samp
 `syllo_eval.evaluation.metrics.contracts.sample_cache` (also importable from `syllo_eval.evaluation.plan_executor`): a
 dict that starts empty for each sample and is dropped when the sample's metrics end, cancelling and awaiting any
 unfinished future left in it.
-`syllo_eval.evaluation.metrics.contracts.sample_cache` (also importable from `syllo_eval.evaluation.plan_executor`): a
-dict that starts empty for each sample and is dropped when the sample's metrics end, cancelling and awaiting any
-unfinished future left in it.
 
 ## Configuration
 
