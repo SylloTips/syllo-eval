@@ -14,6 +14,7 @@ from analysis.power import RESAMPLES, SEED, holm
 from analysis.runs import finished_runs, gold_documents, judge_runs, rounded
 from config import Configuration
 
+ARMS = ('main', 'sc', 'wt', 'deepeval', 'agentevals', 'openevals', 'promptfoo', 'strands')
 NEW_ARMS = frozenset({'promptfoo', 'strands'})
 SYLLO_EVAL = frozenset({'main', 'main1', 'main2', 'main3', 'sc', 'wt'})
 RQ1_ARMS = ('main1', 'main2', 'main3', 'sc', 'deepeval', 'openevals')
@@ -84,9 +85,8 @@ def _row(
     'diff': float(va - vb),
     'ci': [float(low), float(high)],
     'p': p_value(differences),
-    'family': None if raw else 'new' if NEW_ARMS & {a, b} else 'published',
+    'raw': raw,
     'p_holm': None,
-    'p_holm_single': None,
   }
 
 
@@ -370,13 +370,9 @@ def _list_rows(inputs: multi_gold.Inputs, rng: np.random.Generator) -> list[dict
 
 def _families(rows: Sequence[dict[str, Any]]) -> None:
   for block in dict.fromkeys(row['block'] for row in rows):
-    tested = [row for row in rows if row['block'] == block and row['family']]
-    for family in ('published', 'new'):
-      members = [row for row in tested if row['family'] == family]
-      for row, adjusted in zip(members, holm([row['p'] for row in members])):
-        row['p_holm'] = adjusted
+    tested = [row for row in rows if row['block'] == block and not row['raw']]
     for row, adjusted in zip(tested, holm([row['p'] for row in tested])):
-      row['p_holm_single'] = adjusted
+      row['p_holm'] = adjusted
 
 
 def _strongest(rows: Sequence[dict[str, Any]]) -> None:
@@ -393,7 +389,7 @@ def _strongest(rows: Sequence[dict[str, Any]]) -> None:
 async def significance(
   db_manager: DatabaseManager,
   configurations: Sequence[Configuration],
-  _arms: Collection[str],
+  arms: Collection[str],
   *,
   annotations_dir: Path,
   rewards_dir: Path,
@@ -443,6 +439,9 @@ async def significance(
     rows += _clustered('Plan AUROC by trace length', test, scored, tasks, rewarded, pc, plan_pairs, auroc, rng)
   rows += _length_rows(verdicts, supported, tokens, rng)
   rows += _list_rows(multi_gold.read_inputs(lists_dir), rng)
+  rows = [
+    row for row in rows if {'main' if arm.startswith('main') else arm for arm in (row['a'], row['b'])} <= set(arms)
+  ]
   _families(rows)
   _strongest(rows)
   return rows
@@ -450,15 +449,15 @@ async def significance(
 
 def table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
   lines = [
-    '| Block | Test | A | B | A value | B value | Δ | 95% CI | p | p Holm | p Holm, one family | Strongest external |',
-    '|---|---|---|---|--:|--:|--:|---|--:|--:|--:|---|',
+    '| Block | Test | A | B | A value | B value | Δ | 95% CI | p | p Holm | Strongest external |',
+    '|---|---|---|---|--:|--:|--:|---|--:|--:|---|',
   ]
   for row in rows:
     low, high = row['ci']
-    adjusted = ['raw' if row[field] is None else f'{row[field]:.4f}' for field in ('p_holm', 'p_holm_single')]
+    adjusted = 'raw' if row['p_holm'] is None else f'{row["p_holm"]:.4f}'
     lines.append(
       f'| {row["block"]} | {row["test"]} | {row["a"]} | {row["b"]} | {rounded(row["va"])} | {rounded(row["vb"])} | '
-      f'{row["diff"]:+.3f} | [{low:+.3f}, {high:+.3f}] | {row["p"]:.4f} | {adjusted[0]} | {adjusted[1]} | '
+      f'{row["diff"]:+.3f} | [{low:+.3f}, {high:+.3f}] | {row["p"]:.4f} | {adjusted} | '
       f'{row["strongest"] or "–"} |'
     )
   return lines

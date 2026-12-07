@@ -198,7 +198,7 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
       lists_dir=multi_gold.INPUTS,
     ),
     significance.table,
-    (),
+    significance.ARMS,
     'Paired bootstrap tests of the judge comparisons, with Holm-adjusted p per block.',
   ),
 }
@@ -503,7 +503,7 @@ def build_parser() -> argparse.ArgumentParser:
   analyses = analyze.add_subparsers(dest='analysis', required=True)
   for name, (_, _, arms, description) in _ANALYSES.items():
     command = analyses.add_parser(name, help=description, description=description)
-    default_arms = [arm for arm in ('main', 'sc') if arm in arms]
+    default_arms = list(arms) if name == 'significance' else [arm for arm in ('main', 'sc') if arm in arms]
     if arms:
       command.add_argument(
         '--arms',

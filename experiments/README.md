@@ -1055,17 +1055,17 @@ write.
   latency of the chain's first run over the most metrics, per configuration and pooled over each benchmark's
   reported configurations. The CP reuse table uses the latest attempts and shows US dollars per judged question.
   The all-benchmark totals sum full-precision costs before rounding.
-- `significance` (no `--arms`: each block compares every arm that scored it) runs paired bootstrap tests (10,000
-  resamples, seed 0, percentile intervals, two-sided p) over questions, τ²-bench tasks or traces: RQ1 κ and acceptance
-  differences per task (relevance on ERB and WixQA, fact support on ERB), on all facts and on judged facts only, with
-  Syllo-eval runs 2 and 3 at raw p; ρ with the label-based scores of `label-agreement`; answer ρ on the 180 graded
-  answers and on the 145 that WT scored (OpenEvals there at raw p); plan AUROC; answer and plan terciles of trace
-  length; and fact support κ by context length. Each RQ1 task draws its resamples from the seed; the other blocks share
-  one stream in that order, so a new block goes at the end. The resamples depend only on the items the published arms
-  share, which promptfoo and Strands must cover, so adding an arm never moves a published cell. In each block, the
-  published comparisons form one Holm family and those with promptfoo or Strands another; `p_holm_single` puts the
-  whole block in one family as a robustness check. Each row names the strongest external judge of its test. Its
-  last block compares gold recall at 80 and 320 documents and non-gold accepts at 320 on the `multi-gold` lists.
+- `significance` (`--arms`: any, default all) runs paired bootstrap tests (10,000 resamples, seed 0, percentile
+  intervals, two-sided p) over questions, τ²-bench tasks or traces: RQ1 κ and acceptance differences per task (relevance
+  on ERB and WixQA, fact support on ERB), on all facts and on judged facts only, with Syllo-eval runs 2 and 3 at raw p;
+  ρ with the label-based scores of `label-agreement`; answer ρ on the 180 graded answers and on the 145 that WT scored
+  (OpenEvals there at raw p); plan AUROC; answer and plan terciles of trace length; and fact support κ by context
+  length. Each RQ1 task draws its resamples from the seed; the other blocks share one stream in that order, so a new
+  block goes at the end. The resamples depend only on the items the published arms share, which promptfoo and Strands
+  must cover, so adding an arm never moves a published estimate or raw p. Each block's comparisons between the selected
+  arms form one Holm family, so adding an arm enlarges it; without promptfoo and Strands, the families are the published
+  ones. Each row names the strongest external judge of its test among them. Its last block compares gold recall at 80
+  and 320 documents and non-gold accepts at 320 on the `multi-gold` lists.
 - `multi-gold` (RQ3 Multi-gold retrieval; no `--arms`, no database) reads the frozen lists and verdicts in
   [`rq3/multi-gold/`](rq3/multi-gold/README.md) and gives, per judge and list size, the usable lists, golds and
   non-golds accepted, CP from the verdicts against CP from the labels, gold recall by third of the list, and the paid
