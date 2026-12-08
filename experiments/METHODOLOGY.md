@@ -629,6 +629,11 @@ rules and result metadata stay those of the compared metric.
   score statistics, which pool every computation and so weigh questions by their number of searches.
 - **Pairing:** a pair's bootstrap uses the questions both configurations scored, and their count is reported.
   Rankings order the configuration scores, each over its own questions.
+- **Between-judge tests** (`significance`) use 10,000 paired bootstrap resamples of questions or τ²-bench tasks.
+  The 2.5th and 97.5th percentiles of the uncentered differences give the pointwise 95% interval. For the two-sided
+  p-value, count differences at or below zero and at or above zero. With B defined resamples and m the smaller count,
+  p = min(1, 2(m + 1)/(B + 1)). Apply Holm within each block across the selected arms, apart from rows marked raw.
+  The separate `power` analysis uses the centered test described under *RQ2 references*.
 - **Sensitivity analyses**, reported next to the primary results:
   - R and CR per search, averaged over a question's searches;
   - CP and NDCG@10 from the first search only.
@@ -660,7 +665,9 @@ rules and result metadata stay those of the compared metric.
 - AC is ranked against human grades on the annotated questions, CP against gold-label CP and NDCG@10, and CR against
   set recall. Gold-label CP is CP's formula with the gold documents as the relevant ones, on NDCG@10's questions.
 - **Kendall τ-b** compares the rankings of the six configurations: ReAct, smolagents and the deep agent, each with
-  both models.
+  both models. Report τ-b descriptively. For label agreement, quote r and ρ on questions with retrieval.
+  The bracketed all-question values include a (0, 0) pair for each question without retrieval. Those shared zeros
+  can raise both correlations even when the judge disagrees on the retrieved evidence.
 - **Discriminative power:**
   - It is the share of the 15 configuration pairs that differ significantly.
   - Significance uses a two-sided paired bootstrap over questions (B = 10,000): the pair's per-question differences,
@@ -669,6 +676,8 @@ rules and result metadata stay those of the compared metric.
     p < 0.05.
   - It is also computed for the human grades, R, gold-label CP and NDCG@10, and for AC on the annotated questions.
 - **Known order:** ReAct/GPT on ERB with f = 0 ≻ 0.25 ≻ 0.5, checked with R and NDCG@10.
+  With three distinct scores, τ-b can take only −1, −⅓, ⅓ or 1. Ties change the possible values. The reported τ-b
+  and relative score drops are descriptive point estimates without intervals or significance tests.
 
 ## RQ3 constructions
 
@@ -677,7 +686,24 @@ rules and result metadata stay those of the compared metric.
   - Negatives exclude near-duplicates of the gold item, and for CR also documents containing a fact.
   - Lists are nested across n and seeded.
   - Balanced accuracy is computed over item (CP) or claim (CR) decisions, per n and per position.
+  - Hard negatives are screened with Jev 1.14 (TypeSafe AI): a candidate is kept when all three of its scores are
+    below 0.3: support for the expected answer, applicability to the question, and help answering it. The published
+    analysis uses the frozen document lists.
+  - Multi-gold lists: 41 ERB questions with at least three gold documents, each in nested lists of 80 and 320
+    documents (about 200k and 800k tokens) with its golds at evenly spaced, seeded slots. Per-document Syllo-eval,
+    Syllo-eval-SC and DeepEval judge each list once. For end-to-end comparisons use the `RQ3 lists` block of
+    `significance`. It includes all 41 questions, assigning zero recall and zero non-gold accepts to a failed list.
+    Holm covers the three judge pairs for recall at each size and non-gold accepts at 320 (nine tests).
+  - The 12 paired recall comparisons in `multi-gold` are exploratory and compare verdicts on completed lists. Each
+    pairs the questions in its group where both sides scored the list and at least one gold is eligible: DeepEval's
+    comparisons pair 25 of the 41 questions at 320 documents, 40 at 80, and 24 across the two sizes. The percentile
+    intervals and exact two-sided sign tests are unadjusted. The intervals estimate mean differences, while the sign
+    test counts wins and losses among non-ties. In the 10- and 13-question subgroups, a few questions can determine
+    the interval endpoints.
 - **Traces:**
+  - For ERB fact-support κ, bin each trace by its SC contextual-recall input tokens. Within a bin, pool the fact
+    decisions for the point estimate and resample distinct questions. Every draw carries all that question's
+    in-bin traces and facts across configurations, with the same draw for every judge.
   - Terciles use the input tokens the judge counts for the WT call: the rendered whole trace and the prompt. Units
     that overflow the judge's context window have no count and sort after every counted unit.
   - The 180 annotated ERB answers and the τ²-bench trajectories are each sorted by that length and split into three

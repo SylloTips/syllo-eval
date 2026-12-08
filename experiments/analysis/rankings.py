@@ -11,7 +11,7 @@ from analysis.runs import finished_runs, gold_documents, judge_runs, reported, r
 from analysis.scores import run_scores, summary, with_r_on_cr
 from config import Configuration
 
-ARMS = ('main', 'sc', 'deepeval', 'openevals')
+ARMS = ('main', 'sc', 'deepeval', 'openevals', 'promptfoo', 'strands')
 METRICS = ('AC', 'CP', 'Gold CP', 'CR', 'R', 'R on CR', 'NDCG@10')
 REFERENCES = {'CP': ('Gold CP', 'NDCG@10'), 'CR': ('R', 'R on CR')}
 

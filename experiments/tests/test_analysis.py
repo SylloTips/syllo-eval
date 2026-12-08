@@ -1,3 +1,4 @@
+import random
 import unittest
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -22,8 +23,11 @@ import tempfile
 from pathlib import Path
 
 from agentevals_baseline import AgentEvalsTrajectoryAccuracy
-from analysis import attribution, plans, trace_length
+from analysis import attribution, multi_gold, plans, relevance, significance, trace_length
+from analysis.context_length import length_rows
+from analysis.costs import subtract_reused
 from analysis.known_order import order_rows
+from analysis.labels import cp_pairs
 from analysis.power import RESAMPLES, SEED, bootstrap_p_value, holm, power_rows
 from analysis.rankings import ranking_rows
 from analysis.relevance import Decision, decisions, summary
@@ -31,7 +35,7 @@ from analysis.retest import retest_rows
 from analysis.runs import judge_runs, latest_attempts, reportable_runs, rounded
 from analysis.scores import LABELS, question_scores
 from analysis.scores import summary as score_summary
-from config import Configuration
+from config import Configuration, JudgePrices
 from openevals_baseline import (
   OpenEvalsCorrectness,
   OpenEvalsGoldClaimsGroundedness,
@@ -39,6 +43,13 @@ from openevals_baseline import (
   OpenEvalsPlanAdherence,
   OpenEvalsRetrievalRelevance,
 )
+from promptfoo_baseline import (
+  PromptfooContextRelevance,
+  PromptfooFactuality,
+  PromptfooGoldClaimsContextRecall,
+  PromptfooOrbitalsClaimsContextRecall,
+)
+from strands_baseline import StrandsCorrectness, StrandsGoalSuccess
 
 CONFIGURATIONS = [
   Configuration(id='erb/react/gpt', benchmark='erb', agent='react', model='gpt'),
@@ -307,12 +318,28 @@ class QuestionScoresTest(unittest.TestCase):
       OpenEvalsCorrectness,
       OpenEvalsPlanAdherence,
       AgentEvalsTrajectoryAccuracy,
+      PromptfooContextRelevance,
+      PromptfooGoldClaimsContextRecall,
+      PromptfooOrbitalsClaimsContextRecall,
+      PromptfooFactuality,
+      StrandsCorrectness,
+      StrandsGoalSuccess,
     )
 
-    self.assertEqual([LABELS[metric.metric_name] for metric in baselines], ['CP', 'CR', 'CR', 'AC', 'PC', 'PC'])
-    self.assertIn(OpenEvalsGoldClaimsGroundedness.metric_name, attribution.CR_METRICS)
+    self.assertEqual(
+      [LABELS[metric.metric_name] for metric in baselines],
+      ['CP', 'CR', 'CR', 'AC', 'PC', 'PC', 'CP', 'CR', 'CR', 'AC', 'AC', 'PC'],
+    )
     self.assertLessEqual(
-      {OpenEvalsPlanAdherence.metric_name, AgentEvalsTrajectoryAccuracy.metric_name}, plans.PC_METRICS
+      {OpenEvalsRetrievalRelevance.metric_name, PromptfooContextRelevance.metric_name}, relevance.CP_METRICS
+    )
+    self.assertLessEqual(
+      {OpenEvalsGoldClaimsGroundedness.metric_name, PromptfooGoldClaimsContextRecall.metric_name},
+      attribution.CR_METRICS,
+    )
+    self.assertLessEqual(
+      {OpenEvalsPlanAdherence.metric_name, AgentEvalsTrajectoryAccuracy.metric_name, StrandsGoalSuccess.metric_name},
+      plans.PC_METRICS,
     )
 
   def test_set_recall_on_cr_keeps_only_the_questions_cr_scores(self) -> None:
@@ -578,3 +605,140 @@ class TraceLengthTest(unittest.IsolatedAsyncioTestCase):
       self.assertRaisesRegex(ValueError, 'openevals scores 1 τ²-bench trajectories outside'),
     ):
       await trace_length._plan_rows(mock.Mock(), [], ('openevals',), Path('x'), {'a': 1, 'b': 2, 'c': 3})
+
+
+class LabelAgreementTest(unittest.TestCase):
+  def test_gold_cp_scores_the_judge_s_own_rankings_and_a_question_without_search_scores_zero(self) -> None:
+    searched, unsearched, unlabeled = uuid4(), uuid4(), uuid4()
+    judged = _computation(searched, 'a', [('x', True), ('g', True)])
+    judged.score = 0.75
+    no_search = _unit(unsearched, 'contextual_precision_document_judge_sc', skip='No spans found for target span type.')
+    computations = [
+      judged,
+      _computation(searched, 'b', None, failure='misaligned'),
+      no_search,
+      _computation(unlabeled, 'a', [('x', True)]),
+    ]
+    gold = {searched: frozenset({'g'}), unsearched: frozenset({'g'}), unlabeled: frozenset()}
+
+    found = cp_pairs(computations, {s: s for s in gold}, gold)
+
+    self.assertEqual(found, {searched: (0.75, 0.5, True), unsearched: (0.0, 0.0, False)})
+
+
+class ContextLengthTest(unittest.TestCase):
+  def test_parts_split_at_40k_and_160k_tokens_with_the_rates_of_wrong_decisions(self) -> None:
+    tokens = {'short': 39_999, 'middle': 40_000, 'long': 160_000}
+    supported = {'short': True, 'middle': False, 'long': True}
+    verdicts = {
+      ('sc', 1): {('short', 'f1'): True, ('short', 'f2'): False, ('middle', 'f1'): True, ('long', 'f1'): True}
+    }
+
+    questions = {trace: uuid4() for trace in tokens}
+    rows = {row['part']: row for row in length_rows(verdicts, supported, tokens, questions)}
+
+    self.assertEqual([rows[part]['claims'] for part in rows], [2, 1, 1])
+    self.assertEqual((rows['below 40k']['false_negative_rate'], rows['below 40k']['false_positive_rate']), (0.5, None))
+    self.assertEqual((rows['40k–160k']['unsupported'], rows['40k–160k']['false_positive_rate']), (1, 1.0))
+
+
+class CostsTest(unittest.TestCase):
+  def test_a_verdict_reused_from_an_earlier_configuration_is_subtracted_once(self) -> None:
+    store = PromptfooContextRelevance.metric_name
+    later = START + timedelta(hours=1)
+    units: list[dict[str, Any]] = [
+      {'key': ('erb/react/gpt', 'promptfoo', 1), 'store': store, 'start': START, 'ids': ['x'], 'paid': 1.0},
+      {'key': ('erb/odr/gpt', 'promptfoo', 1), 'store': store, 'start': later, 'ids': ['x', 'y'], 'paid': 3.0},
+      {'key': ('erb/odr/gpt', 'promptfoo', 1), 'store': store, 'start': later, 'ids': ['x'], 'paid': 0.0},
+    ]
+
+    subtract_reused(units, {store: {'x': 1.0, 'y': 2.0}})
+
+    self.assertEqual([unit['paid'] for unit in units], [1.0, 2.0, 0.0])
+
+
+class SignificanceTest(unittest.TestCase):
+  def test_repeating_every_trace_of_each_question_preserves_context_length_intervals(self) -> None:
+    def run(copies: int) -> dict[str, Any]:
+      questions, supported, tokens = {}, {}, {}
+      verdicts: dict[tuple[str, int], dict[tuple[str, str], bool]] = {}
+      for question in range(4):
+        for copy in range(copies):
+          trace = f'{question}-{copy}'
+          questions[trace], supported[trace], tokens[trace] = UUID(int=question), question < 2, 100
+          for arm in ('main', 'sc', 'deepeval', 'openevals'):
+            verdicts.setdefault((arm, 1), {})[trace, 'fact'] = question < (1 if arm == 'sc' else 2)
+      with mock.patch.object(significance.context_length, 'PARTS', [('short', 0, 40_000)]):
+        return significance._length_rows(verdicts, supported, tokens, questions, np.random.default_rng(0))[0]
+
+    with mock.patch.object(significance, 'RESAMPLES', 100):
+      single = run(1)
+      self.assertEqual(single, run(3))
+    self.assertLess(single['ci'][0], single['ci'][1])
+
+  def test_a_new_arm_leaves_the_published_cells_unchanged(self) -> None:
+    rng = np.random.default_rng(1)
+    keys = [('erb/react/gpt', f'q{question}', f'd{item}') for question in range(6) for item in range(4)]
+    gold = rng.random(len(keys)) < 0.5
+
+    def arm() -> dict[tuple[str, str, str], Decision]:
+      accepted = rng.random(len(keys)) < 0.6
+      return {key: Decision(UUID(int=0), key[2], bool(a), bool(g)) for key, a, g in zip(keys, accepted, gold)}
+
+    published = {name: arm() for name in significance.RQ1_ARMS}
+    before = significance.rq1_rows({'relevance/erb': published}, judged_only=False)
+    extra = {('erb/react/gpt', 'q9', 'd0'): Decision(UUID(int=0), 'd0', True, True)}
+    after = significance.rq1_rows({'relevance/erb': {**published, 'promptfoo': arm() | extra}}, judged_only=False)
+
+    self.assertEqual([row for row in after if 'promptfoo' not in (row['a'], row['b'])], before)
+
+
+class MultiGoldTest(unittest.TestCase):
+  def test_end_to_end_recall_averages_questions_and_counts_failed_lists_as_zero(self) -> None:
+    questions = {
+      'q1': {'lists': {'2': ['g', 'd']}, 'gold_ids': ['g']},
+      'q2': {'lists': {'2': ['a', 'b']}, 'gold_ids': ['a', 'b']},
+      'q3': {'lists': {'2': ['g', 'd']}, 'gold_ids': ['g']},
+    }
+    usage = {'input_tokens': '1000000', 'cached_input_tokens': '0', 'output_tokens': '0', 'latency': '1'}
+    units = {
+      ('deepeval', q, '2'): usage | {'status': status, 'verdicts': verdicts, 'paid': paid}
+      for q, status, verdicts, paid in [
+        ('q1', 'COMPLETED', '10', '1'),
+        ('q2', 'COMPLETED', '10', '0'),
+        ('q3', 'FAILED', '', '1'),
+      ]
+    }
+    inputs = multi_gold.Inputs(questions, units, frozenset(), [], [], [])
+    result = multi_gold._judge_row(inputs, 'deepeval', '2', JudgePrices(input=1, cached_input=0, output=0))
+    self.assertEqual(result['mean_gold_recall'], 0.5)
+    self.assertEqual((result['usable'], result['golds_accepted'], result['golds']), (2, 2, 3))
+    self.assertEqual((result['cost'], result['designed_cost']), (2, 3))
+
+    for question in questions:
+      units[('sc', question, '2')] = {'status': 'COMPLETED', 'verdicts': '11'}
+    paired = multi_gold._paired(
+      inputs, random.Random(0), 'SC − DeepEval', ('sc', '2'), ('deepeval', '2'), list(questions)
+    )
+    self.assertEqual(
+      (paired['questions'], paired['eligible_questions'], paired['mean_difference'], paired['wins']), (2, 3, 0.25, 1)
+    )
+
+  def test_a_list_judge_is_usable_only_with_one_verdict_per_document(self) -> None:
+    inputs = multi_gold.Inputs(
+      questions={'q': {'id': 'q', 'gold_ids': ['g'], 'lists': {'2': ['d', 'g']}}},
+      units={
+        ('per-document', 'q', 'd'): {'verdicts': '0'},
+        ('per-document', 'q', 'g'): {'verdicts': '1'},
+        ('sc', 'q', '2'): {'status': 'COMPLETED', 'verdicts': '01'},
+        ('deepeval', 'q', '2'): {'status': 'COMPLETED', 'verdicts': '011'},
+      },
+      ambiguous=frozenset(),
+      gold_review=[],
+      blind_labels=[],
+      distractors=[],
+    )
+
+    self.assertEqual(multi_gold.verdicts(inputs, 'per-document', 'q', '2'), [False, True])
+    self.assertEqual(multi_gold.verdicts(inputs, 'sc', 'q', '2'), [False, True])
+    self.assertIsNone(multi_gold.verdicts(inputs, 'deepeval', 'q', '2'))

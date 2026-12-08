@@ -14,8 +14,9 @@ from benchmarks.erb import CLAIMS_KEY
 from config import Configuration
 from deepeval_baseline import DeepEvalGoldClaimsContextualRecall
 from openevals_baseline import OpenEvalsGoldClaimsGroundedness
+from promptfoo_baseline import PromptfooGoldClaimsContextRecall
 
-ARMS = ('main', 'sc', 'deepeval', 'openevals')
+ARMS = ('main', 'sc', 'deepeval', 'openevals', 'promptfoo')
 CR_METRICS = frozenset(
   metric.metric_name
   for metric in (
@@ -23,6 +24,7 @@ CR_METRICS = frozenset(
     GoldClaimsContextualRecallSC,
     DeepEvalGoldClaimsContextualRecall,
     OpenEvalsGoldClaimsGroundedness,
+    PromptfooGoldClaimsContextRecall,
   )
 )
 
