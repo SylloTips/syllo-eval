@@ -1,4 +1,5 @@
-"""The retrieved context that groundedness judges the claims of an answer against."""
+"""The retrieved context that groundedness judges the claims of an answer against, and that conflict reporting
+checks a reported conflict against."""
 
 from collections.abc import Sequence
 

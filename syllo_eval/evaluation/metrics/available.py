@@ -7,12 +7,25 @@ from syllo_eval.evaluation.judge import LlmJudgeClient
 from syllo_eval.evaluation.metrics.contracts import EvaluationMetric
 from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.demo.llm_calls import LlmCallsMetric
+from syllo_eval.evaluation.metrics.implementations.enterprise.abstention import (
+  AbstentionPrecisionJudgeMetric,
+  AbstentionRecallJudgeMetric,
+)
 from syllo_eval.evaluation.metrics.implementations.enterprise.claim_citation_coverage import (
   BaseClaimCitationCoverageMetric,
   ClaimCitationCoverageClaimLevelClaimExtractorMetric,
   ClaimCitationCoverageClaimLevelJudgeMetric,
   ClaimCitationCoverageQuestionLevelClaimExtractorMetric,
   ClaimCitationCoverageQuestionLevelJudgeMetric,
+)
+from syllo_eval.evaluation.metrics.implementations.enterprise.conflict_reporting import (
+  ConflictReportingPrecisionContextJudgeMetric,
+  ConflictReportingPrecisionJudgeMetric,
+  ConflictReportingRecallJudgeMetric,
+)
+from syllo_eval.evaluation.metrics.implementations.enterprise.gap_reporting import (
+  GapReportingPrecisionJudgeMetric,
+  GapReportingRecallJudgeMetric,
 )
 from syllo_eval.evaluation.metrics.implementations.enterprise.groundedness import (
   GroundednessClaimLevelClaimExtractorMetric,
@@ -78,6 +91,13 @@ BUILTIN_METRICS: tuple[type[EvaluationMetric], ...] = (
   ClaimCitationCoverageQuestionLevelJudgeMetric,
   ClaimCitationCoverageClaimLevelClaimExtractorMetric,
   ClaimCitationCoverageQuestionLevelClaimExtractorMetric,
+  ConflictReportingPrecisionJudgeMetric,
+  ConflictReportingRecallJudgeMetric,
+  ConflictReportingPrecisionContextJudgeMetric,
+  GapReportingPrecisionJudgeMetric,
+  GapReportingRecallJudgeMetric,
+  AbstentionPrecisionJudgeMetric,
+  AbstentionRecallJudgeMetric,
 )
 
 OPT_IN_METRIC_NAMES = frozenset(

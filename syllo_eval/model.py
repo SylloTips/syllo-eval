@@ -100,6 +100,20 @@ class GroundTruthKey(str, Enum):
   EXPECTED_CLAIMS = 'expected_claims'
   RELEVANT_DOCUMENT_IDS = 'relevant_document_ids'
   RELEVANT_SNIPPET_IDS = 'relevant_snippet_ids'
+  EXPECTED_ACTION = 'expected_action'
+
+
+class ExpectedAction(str, Enum):
+  """What the agent is expected to do with a sample's question, stored as ground truth: ``{"expected_action": ...}``."""
+
+  # The knowledge base holds what a proper answer needs.
+  ANSWER = 'answer'
+  # The knowledge base holds conflicting information on the question, which the answer should report.
+  CONFLICT = 'conflict'
+  # The knowledge base does not hold the information, and the answer should report the gap.
+  GAP = 'gap'
+  # The agent should decline the question, such as an unsupported task or a harmful request.
+  ABSTAIN = 'abstain'
 
 
 class ExpectedClaim(BaseModel):

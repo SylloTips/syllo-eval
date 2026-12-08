@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, Literal
 
 from syllo_eval.evaluation.judge import LlmJudgeClient, LlmJudgeResponse, judge_metadata
-from syllo_eval.evaluation.judge.failures import mismatch_kind
+from syllo_eval.evaluation.judge.failures import mismatch_kind, split_judge_usage
 from syllo_eval.evaluation.metric_support.sample_sharing import share_in_sample
 from syllo_eval.evaluation.metrics.contracts import MetricComputationResult, SpanEvaluationMetric
 from syllo_eval.evaluation.metrics.implementations.enterprise.answer_claims import (
@@ -254,11 +254,3 @@ class AnswerClaimMetric(SpanEvaluationMetric):
     if passed == claims:
       return 1.0, f'All {claims} claims {self.passed_phrase}.', {}
     return 0.0, f'{claims - passed} of {claims} claims {self.failed_phrase}.', {}
-
-
-def split_judge_usage(result: MetricComputationResult) -> tuple[MetricComputationResult, dict[str, Any]]:
-  """The result without its judge accounting, and that accounting."""
-  metadata = result.metadata or {}
-  usage = {key: value for key, value in metadata.items() if key.startswith('judge_')}
-  rest = {key: value for key, value in metadata.items() if not key.startswith('judge_')}
-  return result.model_copy(update={'metadata': rest or None}), usage

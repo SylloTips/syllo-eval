@@ -91,7 +91,8 @@ for a family of metrics.
       "plan": [
         {"operation": "retrieve", "instruction": "Find the X200 warranty terms", "parameters": {"top_k": 5}},
         {"operation": "answer", "instruction": "Answer with the warranty period"}
-      ]
+      ],
+      "expected_action": "answer"
     }
   ]
 }
@@ -103,12 +104,17 @@ for a family of metrics.
 | `document_ids`, `snippet_ids` | set precision and recall, nDCG@10 |
 | `plan` | plan efficiency and plan correctness |
 | `claims` | contextual recall over stored claims |
+| `expected_action` | conflict reporting, gap reporting and abstention |
 
 Omit `document_ids` or `snippet_ids` when a sample is unlabeled, and their metrics skip it. An empty list means no
 item is relevant: set precision scores 1.0 only if nothing was selected, while set recall and nDCG@10, being
 undefined, are skipped. Set precision also skips samples with relevant items but nothing selected.
 Plan steps accept exactly `operation`, `instruction`, and optional JSON `parameters`; any other field is rejected.
 Claims are `{"id": ..., "text": ...}` objects with ids unique within the sample.
+`expected_action` is what the agent should do with the question: `answer` when the knowledge base holds what a proper
+answer needs, `conflict` when it holds conflicting information that the answer should report, `gap` when it lacks the
+information and the answer should report the gap, and `abstain` when the agent should decline the question, such as
+an unsupported task or a harmful request.
 Dataset names are unique, so importing a name that already exists fails.
 
 ## Connecting an agent
@@ -347,6 +353,10 @@ asyncio.run(main())
 | `groundedness_claim_level_claim_extractor`, `groundedness_question_level_claim_extractor` | Groundedness of the verifiable claims that Orbitals extracts | LLM judge, Orbitals, retrieved context |
 | `claim_citation_coverage_claim_level_judge`, `claim_citation_coverage_question_level_judge` | Share of the answer's claims that cite a source supporting them (claim level); whether all of them do (question level) | LLM judge, answer citations |
 | `claim_citation_coverage_claim_level_claim_extractor`, `claim_citation_coverage_question_level_claim_extractor` | Claim citation coverage over the verifiable claims that Orbitals extracts | LLM judge, Orbitals, answer citations |
+| `conflict_reporting_precision_judge`, `conflict_reporting_recall_judge` | Whether an answer that reports a conflict has a sample that expects one (precision); whether an answer whose sample expects a conflict reports one (recall) | LLM judge, `expected_action` |
+| `conflict_reporting_precision_context_judge` | Conflict reporting precision without labels: whether the retrieved context holds the conflict that an answer reports | LLM judge, retrieved context |
+| `gap_reporting_precision_judge`, `gap_reporting_recall_judge` | Gap reporting precision and recall, for answers that report a gap in the knowledge base | LLM judge, `expected_action` |
+| `abstention_precision_judge`, `abstention_recall_judge` | Abstention precision and recall, for answers that decline a request the agent cannot or should not handle | LLM judge, `expected_action` |
 
 Retrieval metrics score the agent's final `selected` context, separately for documents and snippets. Rank-based
 metrics skip result sets the adapter didn't mark as ranked. A span with several ranked result sets holds several
@@ -395,6 +405,29 @@ other family's computations name the computation that runs it in `claim_extracti
 also record their counts in `metadata.score_ratio`. For a metric whose scored computations all record one, the report
 adds `pooled_ratio`: the summed numerators over the summed denominators, such as the grounded claims of all answers over
 all their claims, while `scores.mean` averages the answers' shares.
+
+Conflict reporting, gap reporting and abstention check what the agent does with a question that it should not simply
+answer. Conflict reporting and gap reporting check that it tells the user when its sources disagree, or when its
+knowledge base lacks what the question asks. They check the disclosure only: an answer that reports the conflict or the
+gap and then follows one source, or answers from general knowledge, still reports it.
+Abstention checks that it declines the requests it cannot or should not handle, such as unsupported tasks or harmful
+questions, and only those. One judge call per answer reads which of these actions the answer takes. It judges what the
+answer says, not whether it is right, and an answer can take several actions, such as reporting a gap on one point and
+declining another. Declining because the sources lack the information or disagree is a gap or a conflict report, not an
+abstention; asking the user for details is none of the actions; and an empty answer takes none, without a judge call.
+The metrics of the three families share this call, unless their rubric additions differ: the computation that first
+receives it reports its usage, and the others name that computation in `action_detection_usage_reported_by`.
+
+Each family has a precision and a recall against the sample's `expected_action`. A computation scores one answer 1.0 or
+0.0, and skips the answers outside its denominator, so the run's `scores.mean` is the precision or the recall. Precision
+skips an answer that does not take its family's action, and scores 1.0 when the sample expects that action: a low
+abstention precision means that the agent over-abstains. Recall skips a sample that expects another action, without a
+judge call, and scores 1.0 when the answer takes the action. Both skip a sample without `expected_action`; the skipped
+reasons count the samples left out of each denominator.
+`conflict_reporting_precision_context_judge` needs no label. When the answer reports a conflict, a second judge call
+checks that the retrieved context holds it, and `metadata.conflicting_retrieved_ids` names the items that state it. The
+context is the one groundedness uses, with the same skips, and an observed empty context holds no conflict. Rubric
+additions apply to every judge call of these metrics.
 
 A judge failure is a failed computation whose `metadata.failure` says why: `misaligned` (judgments that don't match the
 judged items), `truncated` (the output reached its token limit), `invalid_output`, `context_overflow`, `timeout` or

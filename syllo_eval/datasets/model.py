@@ -3,7 +3,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
-from syllo_eval.model import ExpectedClaim
+from syllo_eval.model import ExpectedAction, ExpectedClaim
 
 
 class DatasetJsonPlanStep(BaseModel):
@@ -26,6 +26,7 @@ class DatasetJsonSample(BaseModel):
   document_ids: list[str] | None = None
   plan: list[DatasetJsonPlanStep] | None = None
   claims: list[ExpectedClaim] | None = None
+  expected_action: ExpectedAction | None = None
 
   @field_validator('claims')
   @classmethod

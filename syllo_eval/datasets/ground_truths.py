@@ -50,4 +50,14 @@ def build_sample_ground_truths(sample_id: UUID, dataset_sample: DatasetJsonSampl
       )
     )
 
+  if dataset_sample.expected_action is not None:
+    ground_truths.append(
+      GroundTruth(
+        id=uuid4(),
+        sample_id=sample_id,
+        key=GroundTruthKey.EXPECTED_ACTION.value,
+        ground_truth_value={'expected_action': dataset_sample.expected_action.value},
+      )
+    )
+
   return ground_truths

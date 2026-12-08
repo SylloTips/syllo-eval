@@ -103,6 +103,30 @@ class MetricClientRequirementsTest(unittest.TestCase):
     self.assertEqual(required_clients(judge_metrics), MetricClientRequirements(judge=True))
     self.assertEqual(required_clients(extractor_metrics), MetricClientRequirements(judge=True, claim_extractor=True))
 
+  def test_expected_action_metrics_need_only_the_judge_and_follow_claim_citation_coverage(self) -> None:
+    expected_action = [
+      'conflict_reporting_precision_judge',
+      'conflict_reporting_recall_judge',
+      'conflict_reporting_precision_context_judge',
+      'gap_reporting_precision_judge',
+      'gap_reporting_recall_judge',
+      'abstention_precision_judge',
+      'abstention_recall_judge',
+    ]
+    judge_only = available_metric_names(llm_judge_enabled=True)
+
+    self.assertFalse(set(expected_action) & set(available_metric_names(llm_judge_enabled=False)))
+    self.assertEqual(judge_only[-len(expected_action) :], expected_action)
+    self.assertEqual(required_clients(expected_action), MetricClientRequirements(judge=True))
+    rubric_additions = {expected_action[0]: 'Name both.', expected_action[-1]: 'Only harmful requests.'}
+    built = build_available_metrics(judge_client=_FakeJudgeClient(), rubric_additions=rubric_additions)
+    by_name = {metric.name: metric for metric in built}
+    labelled = [name for name in expected_action if name != 'conflict_reporting_precision_context_judge']
+    self.assertEqual({by_name[name].ground_truth_keys for name in labelled}, {('expected_action',)})
+    self.assertEqual(by_name['conflict_reporting_precision_context_judge'].ground_truth_keys, ())
+    for name, addition in rubric_additions.items():
+      self.assertTrue(getattr(by_name[name], 'build_system_prompt')().endswith(addition))
+
   def test_unknown_and_empty_selections_require_no_clients(self) -> None:
     self.assertFalse(required_clients([]).judge)
     self.assertFalse(required_clients(['not_a_metric']).judge)
