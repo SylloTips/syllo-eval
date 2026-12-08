@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from syllo_eval.evaluation.metric_support.retrieved_context import RetrievedItem, available_items
+from syllo_eval.evaluation.metric_support.retrieved_context import RetrievedItem
 from syllo_eval.model import Span
 from syllo_eval.trace_semantics import RetrievalItem
 
@@ -50,7 +50,7 @@ def cited_sources(span: Span) -> list[CitedSource]:
   answer = span.semantics.answer
   if answer is None:
     return []
-  items = available_items(span)
+  items = [item for result in span.semantics.retrieval for item in result.items]
   return [
     CitedSource(number=number, citation=citation, items=_named_items(citation, items))
     for number, citation in enumerate(answer.citations, start=1)
@@ -75,8 +75,13 @@ def cited_sources_skip_reason(span: Span) -> str | None:
 def _named_items(citation: str, items: list[RetrievalItem]) -> tuple[RetrievalItem, ...]:
   if not citation.strip():
     return ()
-  by_id = tuple(item for item in items if item.id == citation)
-  return by_id or tuple(item for item in items if item.document_id == citation)
+  named = [item for item in items if item.id == citation] or [item for item in items if item.document_id == citation]
+  unique: dict[tuple[str, str | None], RetrievalItem] = {}
+  for item in named:
+    key = (item.id, item.content)
+    if key not in unique or not unique[key].title:
+      unique[key] = item
+  return tuple(unique.values())
 
 
 def _retrieval_fully_observed(span: Span) -> bool:

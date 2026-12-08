@@ -1,5 +1,5 @@
-"""Gap reporting: how reliably an agent reports that its knowledge base lacks what a question needs, instead of
-answering from its own knowledge.
+"""Gap reporting: how reliably an agent reports that its knowledge base lacks what a question needs, whether or not it
+then answers from its own knowledge.
 
 Gap reporting precision is the share of the answers that report a knowledge gap whose sample expects one, and gap
 reporting recall is the share of the samples that expect a reported gap where the answer reports one. Both read the

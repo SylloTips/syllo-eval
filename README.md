@@ -392,9 +392,9 @@ third step.
 The sources are the entries of the answer's `citations`. Each entry is looked up by item `id`, then by `document_id`, in
 every available result set of the span; the adapter contract is in [trace normalization](docs/trace-normalization.md).
 An entry that matches no item is listed in `citations_not_found`, and supports nothing. An answer that cites nothing
-scores 0, so select these metrics only for agents whose adapter records citations. A computation is skipped when the
-answer makes no factual claim, when a cited item has no content, or when a cited source may be in a result set the trace
-does not show.
+scores 0, so these metrics run only when a run names them: name them only for agents whose adapter records citations.
+A computation is skipped when the answer makes no factual claim, when a cited item has no content, or when a cited
+source may be in a result set the trace does not show.
 
 Groundedness and claim citation coverage judge the same claims: the metrics of a sample that take claims from the same
 source, the judge or Orbitals, share one extraction. Both levels of a family's variant also share one assessment, unless
@@ -408,7 +408,8 @@ all their claims, while `scores.mean` averages the answers' shares.
 
 Conflict reporting, gap reporting and abstention check what the agent does with a question that it should not simply
 answer. Conflict reporting and gap reporting check that it tells the user when its sources disagree, or when its
-knowledge base lacks what the question asks, instead of choosing a source or answering from its own knowledge.
+knowledge base lacks what the question asks. They check the disclosure only: an answer that reports the conflict or the
+gap and then follows one source, or answers from general knowledge, still reports it.
 Abstention checks that it declines the requests it cannot or should not handle, such as unsupported tasks or harmful
 questions, and only those. One judge call per answer reads which of these actions the answer takes. It judges what the
 answer says, not whether it is right, and an answer can take several actions, such as reporting a gap on one point and

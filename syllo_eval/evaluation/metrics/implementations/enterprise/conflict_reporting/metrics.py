@@ -1,4 +1,4 @@
-"""Conflict reporting: how reliably an agent reports conflicts in its sources instead of choosing between them.
+"""Conflict reporting: how reliably an agent reports conflicts in its sources, whether or not it then chooses one.
 
 Conflict reporting precision (CRP) is the share of the answers that report a conflict whose report is correct, and
 conflict reporting recall (CRR) is the share of the samples that expect a reported conflict where the answer reports
