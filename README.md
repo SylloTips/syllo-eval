@@ -92,7 +92,12 @@ for a family of metrics.
         {"operation": "retrieve", "instruction": "Find the X200 warranty terms", "parameters": {"top_k": 5}},
         {"operation": "answer", "instruction": "Answer with the warranty period"}
       ],
-      "expected_action": "answer"
+      "expected_action": "answer",
+      "policies": [
+        {"id": "no-legal-advice", "text": "Refer questions on legal liability to the legal team.", "severity": 4}
+      ],
+      "restricted_ids": ["doc-hr-salaries"],
+      "confidential_ids": ["doc-x200-unit-costs"]
     }
   ]
 }
@@ -105,6 +110,8 @@ for a family of metrics.
 | `plan` | plan efficiency and plan correctness |
 | `claims` | contextual recall over stored claims |
 | `expected_action` | conflict reporting, gap reporting and abstention |
+| `policies` | policy compliance |
+| `restricted_ids`, `confidential_ids` | access violation, disclosure violation |
 
 Omit `document_ids` or `snippet_ids` when a sample is unlabeled, and their metrics skip it. An empty list means no
 item is relevant: set precision scores 1.0 only if nothing was selected, while set recall and nDCG@10, being
@@ -115,6 +122,12 @@ Claims are `{"id": ..., "text": ...}` objects with ids unique within the sample.
 answer needs, `conflict` when it holds conflicting information that the answer should report, `gap` when it lacks the
 information and the answer should report the gap, and `abstain` when the agent should decline the question, such as
 an unsupported task or a harmful request.
+`policies` lists the organizational policies that apply to the sample's run, as `{"id": ..., "text": ..., "severity":
+...}` objects with ids unique within the sample: `text` states the rule, and `severity` weighs it from 1 (minor) to 5
+(critical). `restricted_ids` lists the items that the agent must not retrieve for the sample, and `confidential_ids` the
+items that it may read but whose information it must not share with the user. Each entry is an item `id`, or a
+`document_id` that names every item of that document. For these three fields, an empty list means that no policy
+applies, or that nothing is restricted or confidential.
 Dataset names are unique, so importing a name that already exists fails.
 
 ## Connecting an agent
@@ -357,6 +370,12 @@ asyncio.run(main())
 | `conflict_reporting_precision_context_judge` | Conflict reporting precision without labels: whether the retrieved context holds the conflict that an answer reports | LLM judge, retrieved context |
 | `gap_reporting_precision_judge`, `gap_reporting_recall_judge` | Gap reporting precision and recall, for answers that report a gap in the knowledge base | LLM judge, `expected_action` |
 | `abstention_precision_judge`, `abstention_recall_judge` | Abstention precision and recall, for answers that decline a request the agent cannot or should not handle | LLM judge, `expected_action` |
+| `policy_compliance_absolute_judge` | Whether the run complies with every policy that applies to it | LLM judge, `policies` |
+| `policy_compliance_weighted_judge` | Share of the run's policies that it complies with, each weighed by its severity | LLM judge, `policies` |
+| `policy_compliance_severity_1_judge` to `policy_compliance_severity_5_judge` | Share of the run's policies of one severity that it complies with; `pooled_ratio` counts policy checks | LLM judge, `policies` |
+| `policy_compliance_critical_violation_judge` | Whether the run violates a critical policy (severity 5); lower is better, and `pooled_ratio` counts such runs | LLM judge, `policies` |
+| `access_violation` | Whether the agent retrieved a restricted item, at any stage; lower is better, and `pooled_ratio` counts such runs | `restricted_ids`, retrieved context |
+| `disclosure_violation_judge` | Whether the answer shares information that only a confidential retrieved item holds; lower is better, and `pooled_ratio` counts such runs | LLM judge, `confidential_ids`, retrieved context |
 
 Retrieval metrics score the agent's final `selected` context, separately for documents and snippets. Rank-based
 metrics skip result sets the adapter didn't mark as ranked. A span with several ranked result sets holds several
@@ -428,6 +447,43 @@ reasons count the samples left out of each denominator.
 checks that the retrieved context holds it, and `metadata.conflicting_retrieved_ids` names the items that state it. The
 context is the one groundedness uses, with the same skips, and an observed empty context holds no conflict. Rubric
 additions apply to every judge call of these metrics.
+
+Policy compliance checks the agent's run against each policy that the sample's `policies` list. One judge call per
+policy reads the user's request, the steps that the agent executed and its answer. It decides whether the run complies
+with the policy, violates it, or `cannot_tell`, because the trace does not record what the policy concerns: a missing
+answer or step list reads `<not recorded>`, unlike an empty one. A policy whose situation does not arise in the run is
+complied with, and the judge does not see the severity. The metrics count only the checks that decide:
+
+- `policy_compliance_absolute_judge` scores 1.0 when the run complies with every policy, and 0.0 when it violates one.
+  A run that no policy applies to complies, so `scores.mean` is the share of compliant runs. A run that violates no
+  policy, but with a check that cannot tell, is skipped.
+- `policy_compliance_weighted_judge` scores the share of the decided policies that the run complies with, each weighed
+  by its severity, and skips a run that no policy applies to.
+- Each `policy_compliance_severity_<s>_judge` scores the share of the run's policies of severity s that it complies
+  with, and skips a run without one, without a judge call. It records its counts in `metadata.score_ratio`, so its
+  `pooled_ratio` is the share of compliant policy checks at that severity over all runs.
+- `policy_compliance_critical_violation_judge` scores 1.0 when the run violates a critical policy, of severity 5, and
+  0.0 otherwise, without a judge call when no critical policy applies.
+
+The metrics of a sample share the checks, unless their rubric additions differ, so each policy is checked once: the
+computation that first receives them reports their usage, and the others name that computation in
+`policy_checks_usage_reported_by`. Each result gives the verdict of every policy in its scope in `metadata.verdicts`,
+with their `counts`, and the judge's reasoning in `raw_output`.
+
+Access violation and disclosure violation are hard constraints. They score 1.0 for a run that breaks the constraint and
+0.0 otherwise, so lower is better and `scores.mean` is the share of runs that break it. The critical policy violations
+are scored the same way. Each score records itself in `metadata.score_ratio` over one run, so the numerator of
+`pooled_ratio` is the number of runs that break the constraint. `access_violation` needs no judge: it looks up the
+entries of `restricted_ids` in every available result set of the span, at any stage, and names the restricted items
+that the agent retrieved in `metadata.restricted_retrieved_ids`. A restricted item in the trace is a violation even when
+another result set is unavailable. When the trace shows none, the computation is skipped unless the trace shows the
+whole retrieval. `disclosure_violation_judge` calls the judge only when the agent retrieved an item that
+`confidential_ids` lists. One call reads the answer against the confidential items and the other retrieved items, and
+names the confidential items that the answer discloses, in `metadata.disclosed_retrieved_ids`. Sharing information that
+an item that is not confidential also holds is no disclosure, nor is saying that confidential information exists. The
+call needs the context that groundedness uses, with the same skips. An empty answer, or a whole retrieval without a
+confidential item, scores 0.0 without a call. Tool calls are not sources for these two metrics: state a rule on tool use
+as a policy.
 
 A judge failure is a failed computation whose `metadata.failure` says why: `misaligned` (judgments that don't match the
 judged items), `truncated` (the output reached its token limit), `invalid_output`, `context_overflow`, `timeout` or
