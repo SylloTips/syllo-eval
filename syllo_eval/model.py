@@ -101,6 +101,9 @@ class GroundTruthKey(str, Enum):
   RELEVANT_DOCUMENT_IDS = 'relevant_document_ids'
   RELEVANT_SNIPPET_IDS = 'relevant_snippet_ids'
   EXPECTED_ACTION = 'expected_action'
+  POLICIES = 'policies'
+  RESTRICTED_IDS = 'restricted_ids'
+  CONFIDENTIAL_IDS = 'confidential_ids'
 
 
 class ExpectedAction(str, Enum):
@@ -123,6 +126,19 @@ class ExpectedClaim(BaseModel):
 
   id: str = Field(min_length=1)
   text: str = Field(min_length=1)
+
+
+class Policy(BaseModel):
+  """An organizational policy that applies to a sample's run, stored as ground truth: ``{"policies": [...]}``.
+
+  ``text`` states the rule. ``severity`` weighs it from 1 (minor) to 5 (critical).
+  """
+
+  model_config = ConfigDict(extra='forbid', frozen=True)
+
+  id: str = Field(min_length=1)
+  text: str = Field(min_length=1)
+  severity: int = Field(ge=1, le=5, strict=True)
 
 
 class GroundTruth(BaseModel):

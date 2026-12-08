@@ -37,7 +37,7 @@ from syllo_eval.service import (
   MetricSelectionError,
   _build_metric_registry,
 )
-from syllo_eval.settings import EvaluationSettings, LlmJudgeSettings, Settings
+from syllo_eval.settings import EvaluationSettings, LlmJudgeSettings, OrbitalsSettings, Settings
 
 
 class _CustomMetric(SpanEvaluationMetric):
@@ -291,9 +291,9 @@ def _run(agent_id: Any | None = None, dataset_id: Any | None = None, **kwargs: A
 
 class TestExtensionPoints(unittest.IsolatedAsyncioTestCase):
   def test_default_metrics_leave_out_only_the_opt_in_builtins(self) -> None:
-    service = EvaluationService(
-      settings=Settings(llm_judge=LlmJudgeSettings(provider='openai')), db_manager=cast(DatabaseManager, object())
-    )
+    # Without an Orbitals key, whatever the environment holds, only the judge variants are available.
+    settings = Settings(llm_judge=LlmJudgeSettings(provider='openai'), orbitals=OrbitalsSettings(api_key=None))
+    service = EvaluationService(settings=settings, db_manager=cast(DatabaseManager, object()))
     citation_names = [name for name in service.available_metric_names() if name.startswith('claim_citation_coverage_')]
 
     self.assertEqual(len(citation_names), 2)

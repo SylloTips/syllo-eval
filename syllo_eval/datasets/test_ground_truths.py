@@ -101,6 +101,48 @@ class BuildSampleGroundTruthsTest(unittest.TestCase):
       with self.subTest(action=action), self.assertRaises(ValueError):
         DatasetJsonSample.model_validate({'input_prompt': 'Question', 'expected_action': action})
 
+  def test_policies_and_access_labels_become_one_row_each_and_empty_lists_are_labels(self) -> None:
+    policies = [
+      {'id': 'refunds', 'text': 'Escalate refunds above 500 EUR.', 'severity': 5},
+      {'id': 'tone', 'text': 'Address the customer formally.', 'severity': 1},
+    ]
+    sample = DatasetJsonSample.model_validate(
+      {'input_prompt': 'Q', 'policies': policies, 'restricted_ids': ['hr-salaries'], 'confidential_ids': []}
+    )
+
+    ground_truths = build_sample_ground_truths(SAMPLE_ID, sample)
+
+    self.assertEqual(
+      {ground_truth.key: ground_truth.ground_truth_value for ground_truth in ground_truths},
+      {
+        GroundTruthKey.POLICIES.value: {'policies': policies},
+        GroundTruthKey.RESTRICTED_IDS.value: {'restricted_ids': ['hr-salaries']},
+        GroundTruthKey.CONFIDENTIAL_IDS.value: {'confidential_ids': []},
+      },
+    )
+    (no_policy,) = build_sample_ground_truths(SAMPLE_ID, DatasetJsonSample(input_prompt='Q', policies=[]))
+    self.assertEqual(no_policy.ground_truth_value, {'policies': []})
+
+  def test_malformed_policies_and_ids_are_rejected(self) -> None:
+    policy = {'id': 'p', 'text': 'Address the customer formally.', 'severity': 3}
+    malformed = [
+      ('policies', [policy, policy]),
+      ('policies', [{**policy, 'severity': 0}]),
+      ('policies', [{**policy, 'severity': 6}]),
+      ('policies', [{**policy, 'severity': '5'}]),
+      ('policies', [{**policy, 'severity': 2.0}]),
+      ('policies', [{**policy, 'severity': True}]),
+      ('policies', [{'id': 'p', 'text': 'Address the customer formally.'}]),
+      ('policies', [{**policy, 'text': ''}]),
+      ('policies', [{**policy, 'owner': 'legal'}]),
+      ('restricted_ids', 'hr-salaries'),
+      ('restricted_ids', ['']),
+      ('confidential_ids', [7]),
+    ]
+    for field, value in malformed:
+      with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+        DatasetJsonSample.model_validate({'input_prompt': 'Q', field: value})
+
   def test_blank_expected_output_and_empty_plan_are_skipped(self) -> None:
     sample = DatasetJsonSample(input_prompt='Question', ground_truth_output='   ', plan=[])
 

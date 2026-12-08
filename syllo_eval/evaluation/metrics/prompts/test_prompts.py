@@ -74,7 +74,7 @@ class RenderPromptTest(unittest.TestCase):
     )
     stricter_by_name = {metric.name: metric for metric in stricter}
 
-    self.assertEqual(len(judges), 25)
+    self.assertEqual(len(judges), 34)
     builders = [(metric, 'build_system_prompt') for metric in judges]
     # The context check of conflict reporting precision has a system prompt of its own.
     builders += [
@@ -82,7 +82,7 @@ class RenderPromptTest(unittest.TestCase):
       for metric in judges
       if hasattr(metric, 'build_verification_system_prompt')
     ]
-    self.assertEqual(len(builders), 26)
+    self.assertEqual(len(builders), 35)
     for metric, builder in builders:
       prompt = getattr(metric, builder)()
       self.assertNotIn('Additional requirements', prompt)

@@ -11,6 +11,10 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.abstention import 
   AbstentionPrecisionJudgeMetric,
   AbstentionRecallJudgeMetric,
 )
+from syllo_eval.evaluation.metrics.implementations.enterprise.access_and_disclosure import (
+  AccessViolationMetric,
+  DisclosureViolationJudgeMetric,
+)
 from syllo_eval.evaluation.metrics.implementations.enterprise.claim_citation_coverage import (
   BaseClaimCitationCoverageMetric,
   ClaimCitationCoverageClaimLevelClaimExtractorMetric,
@@ -32,6 +36,16 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.groundedness impor
   GroundednessClaimLevelJudgeMetric,
   GroundednessQuestionLevelClaimExtractorMetric,
   GroundednessQuestionLevelJudgeMetric,
+)
+from syllo_eval.evaluation.metrics.implementations.enterprise.policy_compliance import (
+  PolicyComplianceAbsoluteJudgeMetric,
+  PolicyComplianceCriticalViolationJudgeMetric,
+  PolicyComplianceSeverity1JudgeMetric,
+  PolicyComplianceSeverity2JudgeMetric,
+  PolicyComplianceSeverity3JudgeMetric,
+  PolicyComplianceSeverity4JudgeMetric,
+  PolicyComplianceSeverity5JudgeMetric,
+  PolicyComplianceWeightedJudgeMetric,
 )
 from syllo_eval.evaluation.metrics.implementations.plan.correctness_judge import PlanCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.plan.efficiency import PlanEfficiencyMetric
@@ -98,6 +112,16 @@ BUILTIN_METRICS: tuple[type[EvaluationMetric], ...] = (
   GapReportingRecallJudgeMetric,
   AbstentionPrecisionJudgeMetric,
   AbstentionRecallJudgeMetric,
+  PolicyComplianceAbsoluteJudgeMetric,
+  PolicyComplianceWeightedJudgeMetric,
+  PolicyComplianceSeverity1JudgeMetric,
+  PolicyComplianceSeverity2JudgeMetric,
+  PolicyComplianceSeverity3JudgeMetric,
+  PolicyComplianceSeverity4JudgeMetric,
+  PolicyComplianceSeverity5JudgeMetric,
+  PolicyComplianceCriticalViolationJudgeMetric,
+  AccessViolationMetric,
+  DisclosureViolationJudgeMetric,
 )
 
 OPT_IN_METRIC_NAMES = frozenset(

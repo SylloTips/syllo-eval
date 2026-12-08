@@ -45,6 +45,8 @@ EvaluationService(
   and optional JSON `parameters`; unknown fields are rejected. The plan judge sees each executed step's `status`,
   `instruction`, `input` and `output`, and each expected step's `instruction` and `parameters`; it omits unobserved
   fields, including an `unknown` status, so put tool arguments in `input` rather than in the instruction text.
+  Policy compliance shows the judge the same executed steps, and `<not recorded>` when `executed_steps` is `None`, so
+  record an observed run without steps as an empty list.
 - `Answer.citations` lists the sources the answer cites, in the order its markers number them, so that `[2]` names the
   second entry; keep the markers in `Answer.text`. An entry is the `id` of a retrieved item, or a `document_id` that
   names every item of that document. Claim citation coverage looks each entry up in every `available` result set of the
@@ -55,6 +57,11 @@ EvaluationService(
   `unavailable` or `not_attempted`, because an unsupported claim could rest on what the trace does not show. An
   `available` set with no items is an observed empty context, which grounds no claim. Conflict reporting precision
   without labels checks a conflict that the answer reports against the same context, with the same skips.
+- Access violation looks up each entry of a sample's `restricted_ids`, an item `id` or a `document_id`, in every
+  `available` result set of the same span, at any stage and of any kind, and needs no `content`. It skips a span that
+  does not show the whole retrieval, as groundedness does, unless a set that the trace shows holds a restricted item.
+  Disclosure violation looks up `confidential_ids` the same way, and judges the answer against the context that
+  groundedness uses, with its skips, when that context holds a confidential item.
 - LLM usage is optional (missing is not zero) and is counted once per trace/call identity, separately from judge usage.
 
 ## Request-ID lookup

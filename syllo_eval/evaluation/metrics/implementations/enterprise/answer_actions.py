@@ -55,12 +55,6 @@ class ActionDetection:
   judge_responses: tuple[LlmJudgeResponse, ...] = ()
   raw_output: dict[str, Any] | None = None
 
-  @property
-  def made_calls(self) -> bool:
-    """Whether the detection called the judge, so that some computation must report its usage."""
-    failure_metadata = self.failure.metadata if self.failure is not None else None
-    return bool(self.judge_responses) or any(key.startswith('judge_') for key in failure_metadata or {})
-
 
 class ActionDetector:
   """Asks the judge which actions the answer takes. Instances are shared by concurrent computations."""

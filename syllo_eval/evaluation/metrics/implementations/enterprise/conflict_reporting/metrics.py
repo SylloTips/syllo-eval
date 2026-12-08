@@ -82,7 +82,7 @@ class ConflictReportingPrecisionContextJudgeMetric(ExpectedActionMetric):
   async def score(self, span: Span, ground_truths: Mapping[str, GroundTruth]) -> MetricComputationResult:
     del ground_truths
     received = await self.detect(span)
-    if (failure := received.detection.failure) is not None:
+    if (failure := received.shared.failure) is not None:
       return received.failed(failure)
     if not self.takes(received):
       return self.not_taken(received, {})

@@ -5,7 +5,9 @@ from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge impo
 from syllo_eval.evaluation.metrics.implementations.enterprise import (
   ClaimCitationCoverageClaimLevelJudgeMetric,
   ConflictReportingPrecisionContextJudgeMetric,
+  DisclosureViolationJudgeMetric,
   GroundednessClaimLevelJudgeMetric,
+  PolicyComplianceAbsoluteJudgeMetric,
 )
 from syllo_eval.evaluation.metrics.implementations.plan.correctness_judge import PlanCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judge import (
@@ -86,6 +88,24 @@ class PromptPrefixTest(unittest.IsolatedAsyncioTestCase):
     first_detection, first_check, second_detection, second_check = judge.requests
     self.assert_fixed_text_first(first_detection, second_detection)
     self.assert_fixed_text_first(first_check, second_check)
+
+    # The checks of one run share the run and differ in the policy; the checks of two runs differ from the request on.
+    verdict = {'reasoning': 'r', 'verdict': 'complied'}
+    judge = Judge(*[verdict] * 4)
+    policies = [{'id': name, 'text': f'Rule {name}.', 'severity': 3} for name in ('a', 'b')]
+    policy_metric = PolicyComplianceAbsoluteJudgeMetric(judge_client=judge)
+    for text in ('Refund approved.', 'Refund declined.'):
+      await policy_metric.compute(span(answer=Answer(text=text)), truth(policies=policies))
+    first_a, first_b, _, second_b = judge.requests
+    self.assert_fixed_text_first(first_a, first_b)
+    self.assert_fixed_text_first(first_a, second_b)
+
+    judge = Judge(*[{'reasoning': 'r', 'disclosed_items': []}] * 2)
+    disclosure = DisclosureViolationJudgeMetric(judge_client=judge)
+    for text in ('A costs 1.', 'B costs 2.'):
+      target = span(answer=Answer(text=text), retrieval=_documents(text, f'Public: {text}'))
+      await disclosure.compute(target, truth(confidential_ids=['0']))
+    self.assert_fixed_text_first(*judge.requests)
 
 
 if __name__ == '__main__':

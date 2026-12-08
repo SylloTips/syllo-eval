@@ -116,7 +116,8 @@ class MetricClientRequirementsTest(unittest.TestCase):
     judge_only = available_metric_names(llm_judge_enabled=True)
 
     self.assertFalse(set(expected_action) & set(available_metric_names(llm_judge_enabled=False)))
-    self.assertEqual(judge_only[-len(expected_action) :], expected_action)
+    start = judge_only.index(expected_action[0])
+    self.assertEqual(judge_only[start : start + len(expected_action)], expected_action)
     self.assertEqual(required_clients(expected_action), MetricClientRequirements(judge=True))
     rubric_additions = {expected_action[0]: 'Name both.', expected_action[-1]: 'Only harmful requests.'}
     built = build_available_metrics(judge_client=_FakeJudgeClient(), rubric_additions=rubric_additions)
@@ -126,6 +127,32 @@ class MetricClientRequirementsTest(unittest.TestCase):
     self.assertEqual(by_name['conflict_reporting_precision_context_judge'].ground_truth_keys, ())
     for name, addition in rubric_additions.items():
       self.assertTrue(getattr(by_name[name], 'build_system_prompt')().endswith(addition))
+
+  def test_policy_and_disclosure_metrics_need_the_judge_and_access_violation_needs_no_client(self) -> None:
+    policy = [
+      'policy_compliance_absolute_judge',
+      'policy_compliance_weighted_judge',
+      *(f'policy_compliance_severity_{severity}_judge' for severity in range(1, 6)),
+      'policy_compliance_critical_violation_judge',
+    ]
+    judge_only = available_metric_names(llm_judge_enabled=True)
+
+    self.assertEqual(judge_only[-10:], [*policy, 'access_violation', 'disclosure_violation_judge'])
+    self.assertEqual(available_metric_names(llm_judge_enabled=False)[-1], 'access_violation')
+    self.assertEqual(required_clients(policy), MetricClientRequirements(judge=True))
+    self.assertEqual(required_clients(['access_violation']), MetricClientRequirements())
+    self.assertEqual(required_clients(['disclosure_violation_judge']), MetricClientRequirements(judge=True))
+    rubric_additions = {policy[0]: 'Quote the policy.', 'disclosure_violation_judge': 'Names are confidential.'}
+    built = build_available_metrics(judge_client=_FakeJudgeClient(), rubric_additions=rubric_additions)
+    by_name = {metric.name: metric for metric in built}
+    self.assertEqual({by_name[name].ground_truth_keys for name in policy}, {('policies',)})
+    self.assertEqual(by_name['access_violation'].ground_truth_keys, ('restricted_ids',))
+    self.assertEqual(by_name['disclosure_violation_judge'].ground_truth_keys, ('confidential_ids',))
+    for name, addition in rubric_additions.items():
+      self.assertTrue(getattr(by_name[name], 'build_system_prompt')().endswith(addition))
+    without_judge = {metric.name for metric in build_available_metrics()}
+    self.assertIn('access_violation', without_judge)
+    self.assertFalse(set(policy) & without_judge)
 
   def test_unknown_and_empty_selections_require_no_clients(self) -> None:
     self.assertFalse(required_clients([]).judge)

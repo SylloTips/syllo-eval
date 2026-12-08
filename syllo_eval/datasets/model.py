@@ -1,9 +1,13 @@
 import json
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
-from syllo_eval.model import ExpectedAction, ExpectedClaim
+from syllo_eval.model import ExpectedAction, ExpectedClaim, Policy
+
+# An id of a retrieved item or of its document.
+RetrievedId = Annotated[str, Field(min_length=1)]
 
 
 class DatasetJsonPlanStep(BaseModel):
@@ -27,6 +31,10 @@ class DatasetJsonSample(BaseModel):
   plan: list[DatasetJsonPlanStep] | None = None
   claims: list[ExpectedClaim] | None = None
   expected_action: ExpectedAction | None = None
+  # None means unlabeled; an empty list means labeled: no policy applies, or no item is restricted or confidential.
+  policies: list[Policy] | None = None
+  restricted_ids: list[RetrievedId] | None = None
+  confidential_ids: list[RetrievedId] | None = None
 
   @field_validator('claims')
   @classmethod
@@ -34,6 +42,13 @@ class DatasetJsonSample(BaseModel):
     if claims is not None and len({claim.id for claim in claims}) != len(claims):
       raise ValueError('claim ids must be unique within a sample')
     return claims
+
+  @field_validator('policies')
+  @classmethod
+  def policy_ids_are_unique(cls, policies: list[Policy] | None) -> list[Policy] | None:
+    if policies is not None and len({policy.id for policy in policies}) != len(policies):
+      raise ValueError('policy ids must be unique within a sample')
+    return policies
 
 
 class DatasetJsonPayload(BaseModel):

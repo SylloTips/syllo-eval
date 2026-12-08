@@ -50,6 +50,25 @@ def build_sample_ground_truths(sample_id: UUID, dataset_sample: DatasetJsonSampl
       )
     )
 
+  if dataset_sample.policies is not None:
+    ground_truths.append(
+      GroundTruth(
+        id=uuid4(),
+        sample_id=sample_id,
+        key=GroundTruthKey.POLICIES.value,
+        ground_truth_value={'policies': [policy.model_dump() for policy in dataset_sample.policies]},
+      )
+    )
+
+  for key, ids in (
+    (GroundTruthKey.RESTRICTED_IDS, dataset_sample.restricted_ids),
+    (GroundTruthKey.CONFIDENTIAL_IDS, dataset_sample.confidential_ids),
+  ):
+    if ids is not None:
+      ground_truths.append(
+        GroundTruth(id=uuid4(), sample_id=sample_id, key=key.value, ground_truth_value={key.value: list(ids)})
+      )
+
   if dataset_sample.expected_action is not None:
     ground_truths.append(
       GroundTruth(
