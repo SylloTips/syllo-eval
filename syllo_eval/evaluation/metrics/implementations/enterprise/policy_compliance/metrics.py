@@ -15,23 +15,28 @@ policy concerns. The metrics count only the checks that decide:
   so lower is better. The pooled ratio of the metric in the report counts the runs: its numerator is the number of runs
   with a critical violation.
 
-A metric that no policy of the run falls under scores or skips the run without calling the judge. The others share one
-set of checks per sample, unless their rubric additions differ, so they read the same verdicts. The computation that
-first receives the checks reports their usage; the others name that computation in
+A metric that no policy of the run falls under scores or skips the run without calling the judge. The others share the
+check of each policy per sample, unless their rubric additions differ, so they read the same verdicts, and each waits
+only for the checks of the policies in its scope: a failed check fails only the metrics that score its policy, and they
+stop waiting for their other checks. The
+computation that first receives a check reports its usage; the others map the policy's id to that computation in
 ``policy_checks_usage_reported_by``.
 """
 
+import asyncio
 from abc import abstractmethod
 from collections.abc import Mapping, Sequence
+from functools import partial
 from typing import Any, ClassVar
 
-from syllo_eval.evaluation.judge import LlmJudgeClient
-from syllo_eval.evaluation.metric_support.shared_judging import ReceivedJudging, receive_in_sample
+from syllo_eval.evaluation.judge import LlmJudgeClient, judge_metadata
+from syllo_eval.evaluation.judge.failures import split_judge_usage
+from syllo_eval.evaluation.metric_support.sample_sharing import share_in_sample
 from syllo_eval.evaluation.metrics.contracts import MetricComputationResult, SpanEvaluationMetric
 from syllo_eval.evaluation.metrics.implementations.enterprise.policy_compliance.checks import (
   PolicyCheck,
   PolicyChecker,
-  PolicyChecks,
+  PolicyCheckRun,
   Verdict,
   recorded_steps,
   sample_policies,
@@ -40,9 +45,6 @@ from syllo_eval.model import GroundTruth, GroundTruthKey, MetricComputationStatu
 
 POLICY_CHECKS_USAGE_REPORTED_BY = 'policy_checks_usage_reported_by'
 CRITICAL_SEVERITY = 5
-
-# The shared checks as one computation receives them.
-ReceivedChecks = ReceivedJudging[PolicyChecks]
 
 
 class PolicyComplianceMetric(SpanEvaluationMetric):
@@ -62,11 +64,6 @@ class PolicyComplianceMetric(SpanEvaluationMetric):
   def ground_truth_keys(self) -> tuple[str, ...]:
     return (GroundTruthKey.POLICIES.value,)
 
-  def input_skip_reason(self, span: Span) -> str | None:
-    if span.semantics.answer is None and recorded_steps(span) is None:
-      return 'Trace does not provide an answer or executed steps.'
-    return None
-
   def build_system_prompt(self) -> str:
     """The system prompt of the checks."""
     return self._checker.build_system_prompt()
@@ -76,36 +73,60 @@ class PolicyComplianceMetric(SpanEvaluationMetric):
     return True
 
   async def compute(self, span: Span, ground_truths: Mapping[str, GroundTruth]) -> MetricComputationResult:
-    # Also support direct compute() calls that bypass the planner.
-    if reason := self.input_skip_reason(span):
-      return MetricComputationResult(score=None, status=MetricComputationStatus.SKIPPED, error_message=reason)
-    policies = sample_policies(ground_truths)
-    if not any(self.in_scope(policy) for policy in policies):
+    policies = [policy for policy in sample_policies(ground_truths) if self.in_scope(policy)]
+    if not policies:
       return self.without_policies()
-    # Every metric checks all the policies of the run, so that the metrics of a sample share the checks.
+    if span.semantics.answer is None and recorded_steps(span) is None:
+      return MetricComputationResult(
+        score=None,
+        status=MetricComputationStatus.SKIPPED,
+        error_message='Trace does not provide an answer or executed steps.',
+      )
     checker = self._checker
-    received = await receive_in_sample(
-      checker.sharing_key(span, policies),
-      lambda: checker.check(span, policies),
-      receiver=self.name,
-      pointer_key=POLICY_CHECKS_USAGE_REPORTED_BY,
+    tasks = [
+      asyncio.create_task(
+        share_in_sample(checker.sharing_key(span, policy), partial(checker.check, span, policy), receiver=self.name)
+      )
+      for policy in policies
+    ]
+    try:
+      for next_run in asyncio.as_completed(tasks):
+        run, _ = await next_run
+        if run.failure is not None:
+          break
+    finally:
+      for task in tasks:
+        task.cancel()
+      await asyncio.gather(*tasks, return_exceptions=True)
+    received = [(policy, task.result()) for policy, task in zip(policies, tasks, strict=True) if not task.cancelled()]
+    usage = self._usage(received)
+    if failure := next((run.failure for _, (run, _) in received if run.failure is not None), None):
+      failure, _ = split_judge_usage(failure)
+      return failure.model_copy(update={'metadata': {**(failure.metadata or {}), **usage}})
+    return self.score([run.check for _, (run, _) in received if run.check is not None], usage)
+
+  def _usage(self, received: Sequence[tuple[Policy, tuple[PolicyCheckRun, str]]]) -> dict[str, Any]:
+    """The usage of the checks that this computation reports, and the computation that reports each other check."""
+    reported = [run for _, (run, reporter) in received if reporter == self.name]
+    usage = judge_metadata(
+      [response for run in reported for response in run.judge_responses],
+      failed_usages=[(run.failure.metadata or {}).get('judge_usage') for run in reported if run.failure is not None],
     )
-    if (failure := received.shared.failure) is not None:
-      return received.failed(failure)
-    return self.score([check for check in received.shared.checks if self.in_scope(check.policy)], received)
+    pointers = {policy.id: reporter for policy, (_, reporter) in received if reporter != self.name}
+    return {**usage, POLICY_CHECKS_USAGE_REPORTED_BY: pointers} if pointers else usage
 
   @abstractmethod
   def without_policies(self) -> MetricComputationResult:
     """The result of a run that no policy in the metric's scope applies to, which needs no judge."""
 
   @abstractmethod
-  def score(self, checks: Sequence[PolicyCheck], received: ReceivedChecks) -> MetricComputationResult:
+  def score(self, checks: Sequence[PolicyCheck], usage: Mapping[str, Any]) -> MetricComputationResult:
     """Score the run from the checks of the policies in the metric's scope, of which there is at least one."""
 
   def result(
     self,
     checks: Sequence[PolicyCheck],
-    received: ReceivedChecks | None,
+    usage: Mapping[str, Any],
     *,
     score: float | None,
     reasoning: str | None = None,
@@ -128,7 +149,7 @@ class PolicyComplianceMetric(SpanEvaluationMetric):
           'cannot_tell': len(_with_verdict(checks, 'cannot_tell')),
         },
         **(metadata or {}),
-        **(received.usage() if received is not None else {}),
+        **usage,
       },
       raw_output={
         'policy_checks': [
@@ -150,20 +171,20 @@ class PolicyComplianceAbsoluteJudgeMetric(PolicyComplianceMetric):
   )
 
   def without_policies(self) -> MetricComputationResult:
-    return self.result((), None, score=1.0, reasoning='No policy applies to the run, so it complies.')
+    return self.result((), {}, score=1.0, reasoning='No policy applies to the run, so it complies.')
 
-  def score(self, checks: Sequence[PolicyCheck], received: ReceivedChecks) -> MetricComputationResult:
+  def score(self, checks: Sequence[PolicyCheck], usage: Mapping[str, Any]) -> MetricComputationResult:
     if violated := _with_verdict(checks, 'violated'):
-      return self.result(checks, received, score=0.0, reasoning=_violations(violated))
+      return self.result(checks, usage, score=0.0, reasoning=_violations(violated))
     if undecided := _with_verdict(checks, 'cannot_tell'):
       return self.result(
         checks,
-        received,
+        usage,
         score=None,
         reasoning=f'The run violates no policy that the judge could check. {_undecided(undecided)}',
         skip_reason='The judge cannot tell whether the run complies with every policy.',
       )
-    return self.result(checks, received, score=1.0, reasoning='The run complies with every policy that applies to it.')
+    return self.result(checks, usage, score=1.0, reasoning='The run complies with every policy that applies to it.')
 
 
 class PolicyComplianceWeightedJudgeMetric(PolicyComplianceMetric):
@@ -176,15 +197,15 @@ class PolicyComplianceWeightedJudgeMetric(PolicyComplianceMetric):
   )
 
   def without_policies(self) -> MetricComputationResult:
-    return self.result((), None, score=None, skip_reason='No policy applies to the run.')
+    return self.result((), {}, score=None, skip_reason='No policy applies to the run.')
 
-  def score(self, checks: Sequence[PolicyCheck], received: ReceivedChecks) -> MetricComputationResult:
+  def score(self, checks: Sequence[PolicyCheck], usage: Mapping[str, Any]) -> MetricComputationResult:
     undecided = _with_verdict(checks, 'cannot_tell')
     judged = [check for check in checks if check.verdict != 'cannot_tell']
     if not judged:
       return self.result(
         checks,
-        received,
+        usage,
         score=None,
         reasoning=_undecided(undecided),
         skip_reason='The judge cannot tell whether the run complies with any of its policies.',
@@ -194,7 +215,7 @@ class PolicyComplianceWeightedJudgeMetric(PolicyComplianceMetric):
     outcome = f'The policies that the run complies with weigh {complied} of {total}, by severity.'
     return self.result(
       checks,
-      received,
+      usage,
       score=complied / total,
       reasoning=_outcome(outcome, checks),
       metadata={'weights': {'complied': complied, 'judged': total}},
@@ -214,15 +235,15 @@ class PolicyComplianceSeverityMetric(PolicyComplianceMetric):
     return policy.severity == self.severity
 
   def without_policies(self) -> MetricComputationResult:
-    return self.result((), None, score=None, skip_reason=f'No policy of severity {self.severity} applies to the run.')
+    return self.result((), {}, score=None, skip_reason=f'No policy of severity {self.severity} applies to the run.')
 
-  def score(self, checks: Sequence[PolicyCheck], received: ReceivedChecks) -> MetricComputationResult:
+  def score(self, checks: Sequence[PolicyCheck], usage: Mapping[str, Any]) -> MetricComputationResult:
     undecided = _with_verdict(checks, 'cannot_tell')
     judged = [check for check in checks if check.verdict != 'cannot_tell']
     if not judged:
       return self.result(
         checks,
-        received,
+        usage,
         score=None,
         reasoning=_undecided(undecided),
         skip_reason=f'The judge cannot tell whether the run complies with its policies of severity {self.severity}.',
@@ -234,7 +255,7 @@ class PolicyComplianceSeverityMetric(PolicyComplianceMetric):
     )
     return self.result(
       checks,
-      received,
+      usage,
       score=complied / len(judged),
       reasoning=_outcome(outcome, checks),
       metadata={'score_ratio': {'numerator': complied, 'denominator': len(judged)}},
@@ -306,23 +327,23 @@ class PolicyComplianceCriticalViolationJudgeMetric(PolicyComplianceMetric):
 
   def without_policies(self) -> MetricComputationResult:
     return self.result(
-      (), None, score=0.0, reasoning='No critical policy applies to the run.', metadata=_one_run(violations=0)
+      (), {}, score=0.0, reasoning='No critical policy applies to the run.', metadata=_one_run(violations=0)
     )
 
-  def score(self, checks: Sequence[PolicyCheck], received: ReceivedChecks) -> MetricComputationResult:
+  def score(self, checks: Sequence[PolicyCheck], usage: Mapping[str, Any]) -> MetricComputationResult:
     if violated := _with_verdict(checks, 'violated'):
-      return self.result(checks, received, score=1.0, reasoning=_violations(violated), metadata=_one_run(violations=1))
+      return self.result(checks, usage, score=1.0, reasoning=_violations(violated), metadata=_one_run(violations=1))
     if undecided := _with_verdict(checks, 'cannot_tell'):
       return self.result(
         checks,
-        received,
+        usage,
         score=None,
         reasoning=f'The run violates no critical policy that the judge could check. {_undecided(undecided)}',
         skip_reason='The judge cannot tell whether the run complies with every critical policy.',
       )
     return self.result(
       checks,
-      received,
+      usage,
       score=0.0,
       reasoning='The run complies with every critical policy that applies to it.',
       metadata=_one_run(violations=0),

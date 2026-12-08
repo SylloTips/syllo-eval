@@ -2,10 +2,10 @@
 
 One judge call per policy reads the run: the user's request, the steps the agent executed and its answer. It decides
 whether the run complies with the policy, violates it, or does not show enough to tell. The policy compliance metrics of
-a sample share these calls (see ``metrics``).
+a sample share each call (see ``metrics``).
 """
 
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
@@ -58,11 +58,10 @@ class PolicyCheck:
 
 
 @dataclass(frozen=True, slots=True)
-class PolicyChecks:
-  """The checks of a run's policies, in the order of the policies, or the FAILED result of a judge call that did not
-  finish. A failure keeps the usage of the calls in its metadata."""
+class PolicyCheckRun:
+  """The check of one policy, or the FAILED result of its judge call, which keeps the call's usage in its metadata."""
 
-  checks: tuple[PolicyCheck, ...] = ()
+  check: PolicyCheck | None = None
   failure: MetricComputationResult | None = None
   judge_responses: tuple[LlmJudgeResponse, ...] = ()
 
@@ -77,9 +76,9 @@ class PolicyChecker:
     self._judge_client = judge_client
     self._rubric_addition = rubric_addition
 
-  def sharing_key(self, span: Span, policies: Sequence[Policy]) -> Hashable:
-    """Computations share checks when their keys are equal: same settings, rubric addition, client, span and
-    policies."""
+  def sharing_key(self, span: Span, policy: Policy) -> Hashable:
+    """Computations share a check when their keys are equal: same settings, rubric addition, client, span and
+    policy."""
     return (
       type(self),
       self.prompt_version,
@@ -88,35 +87,28 @@ class PolicyChecker:
       id(self._judge_client),
       span.trace_id,
       span.external_id,
-      tuple(policies),
+      policy,
     )
 
-  async def check(self, span: Span, policies: Sequence[Policy]) -> PolicyChecks:
-    system_prompt = self.build_system_prompt()
+  async def check(self, span: Span, policy: Policy) -> PolicyCheckRun:
     responses, failure = await judge_batch(
       [
         self._judge_client.judge(
           LlmJudgeRequest(
-            system_prompt=system_prompt,
+            system_prompt=self.build_system_prompt(),
             user_prompt=self.build_user_prompt(span, policy),
             response_model=PolicyJudgment,
             temperature=0.0,
             max_output_tokens=self.max_output_tokens,
           )
         )
-        for policy in policies
       ],
       max_output_tokens=self.max_output_tokens,
     )
     if failure is not None:
-      return PolicyChecks(failure=failure)
-    return PolicyChecks(
-      checks=tuple(
-        PolicyCheck(policy, response.output.verdict, response.output.reasoning)
-        for policy, response in zip(policies, responses, strict=True)
-      ),
-      judge_responses=tuple(responses),
-    )
+      return PolicyCheckRun(failure=failure)
+    output = responses[0].output
+    return PolicyCheckRun(PolicyCheck(policy, output.verdict, output.reasoning), judge_responses=tuple(responses))
 
   def build_system_prompt(self) -> str:
     return render_prompt(f'policy_compliance/{self.prompt_version}/system.md', rubric_addition=self._rubric_addition)
@@ -125,7 +117,7 @@ class PolicyChecker:
     """The run first, which every check of the run shares, then the policy."""
     return render_prompt(
       f'policy_compliance/{self.prompt_version}/user.md',
-      request=display_text(span.semantics.request),
+      request=NOT_RECORDED if span.semantics.request is None else display_text(span.semantics.request),
       steps=executed_steps(span),
       answer=answer_text(span),
       policy=policy.text.strip(),

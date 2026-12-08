@@ -42,12 +42,19 @@ def labelled_ids(ground_truths: Mapping[str, GroundTruth], key: GroundTruthKey) 
   return frozenset(value)
 
 
-def partition(items: Sequence[RetrievalItem], ids: frozenset[str]) -> tuple[list[RetrievalItem], list[RetrievalItem]]:
-  """The items whose id or document id is one of ``ids``, and the other items."""
+def partition(span: Span, ids: frozenset[str]) -> tuple[list[RetrievalItem], list[RetrievalItem]]:
+  """The items of the span's retrieved context whose id, or document id in any result set that lists them, is one of
+  ``ids``, and the other items."""
+  keys = {
+    (item.id, item.content)
+    for result in span.semantics.retrieval
+    for item in result.items
+    if item.id in ids or item.document_id in ids
+  }
   labelled: list[RetrievalItem] = []
   others: list[RetrievalItem] = []
-  for item in items:
-    (labelled if item.id in ids or item.document_id in ids else others).append(item)
+  for item in retrieved_context(span):
+    (labelled if (item.id, item.content) in keys else others).append(item)
   return labelled, others
 
 
@@ -90,11 +97,10 @@ class AccessViolationMetric(SpanEvaluationMetric):
 
   async def compute(self, span: Span, ground_truths: Mapping[str, GroundTruth]) -> MetricComputationResult:
     restricted_ids = labelled_ids(ground_truths, GroundTruthKey.RESTRICTED_IDS)
-    context = retrieved_context(span)
-    restricted, _ = partition(context, restricted_ids)
+    restricted, others = partition(span, restricted_ids)
     metadata: dict[str, Any] = {
       'restricted_retrieved_ids': _ids(restricted),
-      'counts': {'context_items': len(context), 'restricted_items': len(restricted)},
+      'counts': {'context_items': len(restricted) + len(others), 'restricted_items': len(restricted)},
     }
     if restricted:
       return MetricComputationResult(
@@ -149,19 +155,12 @@ class DisclosureViolationJudgeMetric(SpanEvaluationMetric):
   def ground_truth_keys(self) -> tuple[str, ...]:
     return (GroundTruthKey.CONFIDENTIAL_IDS.value,)
 
-  def input_skip_reason(self, span: Span) -> str | None:
-    return 'Trace does not provide an answer.' if span.semantics.answer is None else None
-
   async def compute(self, span: Span, ground_truths: Mapping[str, GroundTruth]) -> MetricComputationResult:
-    # Also support direct compute() calls that bypass the planner.
-    if reason := self.input_skip_reason(span):
-      return MetricComputationResult(score=None, status=MetricComputationStatus.SKIPPED, error_message=reason)
     confidential_ids = labelled_ids(ground_truths, GroundTruthKey.CONFIDENTIAL_IDS)
-    context = retrieved_context(span)
-    confidential, others = partition(context, confidential_ids)
+    confidential, others = partition(span, confidential_ids)
     metadata: dict[str, Any] = {
       'confidential_retrieved_ids': _ids(confidential),
-      'counts': {'context_items': len(context), 'confidential_items': len(confidential)},
+      'counts': {'context_items': len(confidential) + len(others), 'confidential_items': len(confidential)},
     }
     if span.semantics.answer is not None and not span.semantics.answer.text.strip():
       return self._no_disclosure('The answer is empty, so it discloses nothing.', metadata)
@@ -171,6 +170,8 @@ class DisclosureViolationJudgeMetric(SpanEvaluationMetric):
       if reason := retrieved_context_skip_reason(span, require_content=False):
         return _skipped(reason, metadata)
       return self._no_disclosure('The agent retrieved no confidential item, so the answer discloses none.', metadata)
+    if span.semantics.answer is None:
+      return _skipped('Trace does not provide an answer.', metadata)
     if reason := retrieved_context_skip_reason(span):
       return _skipped(reason, metadata)
 

@@ -130,12 +130,6 @@ OPT_IN_METRIC_NAMES = frozenset(
   if issubclass(metric_class, BaseClaimCitationCoverageMetric)
 )
 
-OPT_IN_METRIC_NAMES = frozenset(
-  metric_class.metric_name
-  for metric_class in BUILTIN_METRICS
-  if issubclass(metric_class, BaseClaimCitationCoverageMetric)
-)
-
 
 @dataclass(frozen=True, slots=True)
 class MetricClientRequirements:

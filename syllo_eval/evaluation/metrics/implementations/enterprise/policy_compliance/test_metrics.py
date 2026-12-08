@@ -45,9 +45,9 @@ def _label(*policies: dict[str, Any]) -> dict[str, GroundTruth]:
 
 
 class _Judge:
-  """Checks each policy with the verdict that ``verdicts`` gives its id, or raises it."""
+  """Checks each policy with the verdict that ``verdicts`` gives its id, or raises it, or awaits it."""
 
-  def __init__(self, verdicts: Mapping[str, str | Exception]):
+  def __init__(self, verdicts: Mapping[str, str | Exception | asyncio.Future[Any]]):
     self.verdicts = verdicts
     self.requests: list[LlmJudgeRequest] = []
 
@@ -56,6 +56,8 @@ class _Judge:
     await asyncio.sleep(0)
     policy_id = request.user_prompt.rsplit('Policy:\nRule ', 1)[1].removesuffix('.')
     verdict = self.verdicts[policy_id]
+    if isinstance(verdict, asyncio.Future):
+      verdict = await verdict
     if isinstance(verdict, Exception):
       raise verdict
     output = PolicyJudgment(reasoning=f'Why {policy_id}.', verdict=cast(Any, verdict))
@@ -311,27 +313,36 @@ class PolicyComplianceScoresTest(unittest.IsolatedAsyncioTestCase):
 
 
 class PolicyCheckInputsTest(unittest.IsolatedAsyncioTestCase):
-  async def test_a_trace_without_an_answer_or_executed_steps_is_skipped(self) -> None:
-    judge = _Judge({'a': 'complied'})
-    target = span()
+  async def test_a_trace_without_an_answer_or_executed_steps_is_skipped_unless_the_policies_decide_the_score(
+    self,
+  ) -> None:
+    judge = _Judge({})
 
-    for metric in _metrics(judge):
-      with self.subTest(metric=metric.name):
-        self.assertEqual(metric.input_skip_reason(target), 'Trace does not provide an answer or executed steps.')
-        result = await metric.compute(target, _label(_policy('a', 5)))
-        self.assertEqual((result.status, result.error_message), (SKIPPED, metric.input_skip_reason(target)))
+    critical = await _compute_all(judge, _label(_policy('a', 5)), span())
+    minor = await _compute_all(judge, _label(_policy('b', 1)), span())
+    unlabelled = await _compute_all(judge, _label(), span())
+
+    for name in (APCR, SWPCR, _severity(5), CPV):
+      self.assertEqual(
+        (critical[name].status, critical[name].error_message),
+        (SKIPPED, 'Trace does not provide an answer or executed steps.'),
+      )
+    self.assertEqual((minor[CPV].status, minor[CPV].score), (COMPLETED, 0.0))
+    self.assertEqual((unlabelled[APCR].status, unlabelled[APCR].score), (COMPLETED, 1.0))
     self.assertEqual(judge.requests, [])
 
   async def test_a_part_of_the_run_that_the_trace_does_not_record_reads_not_recorded(self) -> None:
     judge = _Judge({'a': 'cannot_tell'})
     metric = PolicyComplianceAbsoluteJudgeMetric(judge_client=judge)
 
-    await metric.compute(span(answer=Answer(text='Done.')), _label(_policy('a', 5)))
+    unrecorded_request = span(answer=Answer(text='Done.'))
+    unrecorded_request.semantics.request = None
+    await metric.compute(unrecorded_request, _label(_policy('a', 5)))
     await metric.compute(span(planning=PlanningData(executed_steps=[])), _label(_policy('a', 5)))
     await metric.compute(span(answer=Answer(text=' '), planning=PlanningData()), _label(_policy('a', 5)))
 
     prompts = [request.user_prompt for request in judge.requests]
-    self.assertIn('Executed steps:\n<not recorded>\n\nAnswer:\nDone.', prompts[0])
+    self.assertIn('Request:\n<not recorded>\n\nExecuted steps:\n<not recorded>\n\nAnswer:\nDone.', prompts[0])
     self.assertIn('Executed steps:\n<empty>\n\nAnswer:\n<not recorded>', prompts[1])
     self.assertIn('Executed steps:\n<not recorded>\n\nAnswer:\n<empty>', prompts[2])
 
@@ -394,8 +405,8 @@ class SharedPolicyChecksTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(_judge_calls(list(results.values())), 2)
     self.assertEqual(_metadata(results[APCR])['judge_calls'], 2)
     self.assertNotIn(POINTER, _metadata(results[APCR]))
-    for name in (SWPCR, _severity(2), _severity(5), CPV):
-      self.assertEqual(_metadata(results[name])[POINTER], APCR)
+    for name, policies in ((SWPCR, 'ab'), (_severity(2), 'b'), (_severity(5), 'a'), (CPV, 'a')):
+      self.assertEqual(_metadata(results[name])[POINTER], dict.fromkeys(policies, APCR))
       self.assertFalse(any(key.startswith('judge_') for key in _metadata(results[name])))
     # The severities that no policy of the run has skip before they ask for the checks.
     for severity in (1, 3, 4):
@@ -440,23 +451,35 @@ class SharedPolicyChecksTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(['Quote the policy.' in request.system_prompt for request in judge.requests], [True, False])
     self.assertEqual([_metadata(result)['judge_calls'] for result in results], [1, 1])
 
-  async def test_a_failed_check_fails_every_metric_that_reads_the_checks_and_counts_their_usage_once(self) -> None:
-    judge = _Judge({'a': 'complied', 'b': RuntimeError('provider down'), 'c': 'complied'})
+  async def test_a_failed_check_fails_only_the_metrics_that_score_its_policy_and_counts_its_usage_once(self) -> None:
+    judge = _Judge({'a': 'violated', 'b': RuntimeError('provider down'), 'c': 'complied'})
 
-    results = await _compute_all(judge, _label(_policy('a', 5), _policy('b', 3), _policy('c', 3)))
+    results = await _compute_all(judge, _label(_policy('a', 5), _policy('b', 1), _policy('c', 3)))
 
-    readers = [APCR, SWPCR, _severity(3), _severity(5), CPV]
+    readers = [APCR, SWPCR, _severity(1)]
     for name in readers:
       self.assertEqual((results[name].status, _metadata(results[name])['failure']), (FAILED, 'provider'))
       self.assertIn('provider down', results[name].error_message or '')
+    self.assertEqual((results[CPV].status, results[CPV].score), (COMPLETED, 1.0))
+    self.assertEqual((results[_severity(3)].status, results[_severity(3)].score), (COMPLETED, 1.0))
     self.assertEqual(_metadata(results[APCR])['judge_failed_calls'], 1)
     self.assertEqual(_judge_calls(list(results.values())), len(judge.requests))
     for name in readers[1:]:
-      self.assertEqual(_metadata(results[name])[POINTER], APCR)
-    self.assertEqual([results[_severity(severity)].status for severity in (1, 2, 4)], [SKIPPED] * 3)
+      self.assertEqual(_metadata(results[name])[POINTER]['b'], APCR)
     # Each result has its own copy of the shared failure.
     _metadata(results[SWPCR])['failure'] = 'changed'
-    self.assertEqual(_metadata(results[CPV])['failure'], 'provider')
+    self.assertEqual(_metadata(results[_severity(1)])['failure'], 'provider')
+
+  async def test_a_failed_check_cancels_the_checks_that_no_other_metric_waits_for(self) -> None:
+    never = asyncio.get_running_loop().create_future()
+    judge = _Judge({'a': never, 'b': RuntimeError('provider down')})
+    metric = PolicyComplianceAbsoluteJudgeMetric(judge_client=judge)
+
+    with _sample():
+      result = await asyncio.wait_for(metric.compute(_target(), _label(_policy('a', 5), _policy('b', 1))), 1)
+
+    self.assertEqual((result.status, _metadata(result)['failure']), (FAILED, 'provider'))
+    self.assertTrue(never.cancelled())
 
   async def test_each_answer_span_of_a_sample_gets_its_own_checks(self) -> None:
     judge = _Judge({'a': 'complied'})
