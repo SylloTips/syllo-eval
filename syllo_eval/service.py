@@ -90,6 +90,7 @@ def settings_metric_names(settings: Settings) -> list[str]:
   return available_metric_names(
     llm_judge_enabled=settings.llm_judge.provider is not None,
     claim_extractor_enabled=settings.orbitals.api_key is not None,
+    latency_sla_enabled=settings.evaluation.latency_sla_seconds is not None,
   )
 
 
@@ -204,6 +205,7 @@ def _build_metric_registry(
   include_builtin_metrics: bool = True,
   rubric_additions: Mapping[str, str] | None = None,
   retrieval_span_types: Sequence[str] = ('agent_root',),
+  latency_sla_seconds: float | None = None,
 ) -> MetricRegistry:
   registry = MetricRegistry(db_manager=db_manager)
   metrics = (
@@ -212,6 +214,7 @@ def _build_metric_registry(
       claim_extractor_client=claim_extractor_client,
       rubric_additions=rubric_additions,
       retrieval_span_types=retrieval_span_types,
+      latency_sla_seconds=latency_sla_seconds,
     )
     if include_builtin_metrics
     else []
@@ -721,6 +724,7 @@ class EvaluationService:
           sample_trace_timeout=sample_trace_timeout,
           sample_compute_timeout=sample_compute_timeout,
           retrieval_span_types=options.retrieval_span_types,
+          latency_sla_seconds=options.latency_sla_seconds,
         ),
         source_run_id=source_run_id,
         metadata=None if metadata is None else dict(metadata),
@@ -734,6 +738,7 @@ class EvaluationService:
         include_builtin_metrics=self._include_builtin_metrics,
         rubric_additions=rubric_additions,
         retrieval_span_types=options.retrieval_span_types,
+        latency_sla_seconds=options.latency_sla_seconds,
       )
       await metric_registry.sync_with_persistence()
 
@@ -811,6 +816,7 @@ class EvaluationService:
     sample_trace_timeout: float | None,
     sample_compute_timeout: float | None,
     retrieval_span_types: Sequence[str],
+    latency_sla_seconds: float | None,
   ) -> dict[str, object | None]:
     models = list(getattr(judge_client, 'models', ()))
     return {
@@ -827,6 +833,8 @@ class EvaluationService:
       'sample_compute_timeout_seconds': sample_compute_timeout,
       # The span types the built-in retrieval metrics scored; custom metrics declare their own.
       'retrieval_span_types': list(retrieval_span_types) if self._include_builtin_metrics else None,
+      # The end-to-end latency that latency SLA compliance accepted, if the run set one.
+      'latency_sla_seconds': latency_sla_seconds if self._include_builtin_metrics else None,
       'prompt_versions': {
         name: version
         for name, version in (

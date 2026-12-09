@@ -225,7 +225,11 @@ class TestEvaluationService(unittest.IsolatedAsyncioTestCase):
     service = EvaluationService(
       settings=cast(
         Any,
-        SimpleNamespace(llm_judge=SimpleNamespace(provider=None), orbitals=SimpleNamespace(api_key=None)),
+        SimpleNamespace(
+          llm_judge=SimpleNamespace(provider=None),
+          orbitals=SimpleNamespace(api_key=None),
+          evaluation=SimpleNamespace(latency_sla_seconds=None),
+        ),
       ),
       db_manager=cast(DatabaseManager, object()),
     )
@@ -435,7 +439,11 @@ class TestEvaluationService(unittest.IsolatedAsyncioTestCase):
     service = EvaluationService(
       settings=cast(
         Any,
-        SimpleNamespace(llm_judge=SimpleNamespace(provider=None), orbitals=SimpleNamespace(api_key=None)),
+        SimpleNamespace(
+          llm_judge=SimpleNamespace(provider=None),
+          orbitals=SimpleNamespace(api_key=None),
+          evaluation=SimpleNamespace(latency_sla_seconds=None),
+        ),
       ),
       db_manager=cast(DatabaseManager, object()),
     )
@@ -494,7 +502,11 @@ class TestEvaluationService(unittest.IsolatedAsyncioTestCase):
     service = EvaluationService(
       settings=cast(
         Any,
-        SimpleNamespace(llm_judge=SimpleNamespace(provider=None), orbitals=SimpleNamespace(api_key=None)),
+        SimpleNamespace(
+          llm_judge=SimpleNamespace(provider=None),
+          orbitals=SimpleNamespace(api_key=None),
+          evaluation=SimpleNamespace(latency_sla_seconds=None),
+        ),
       ),
       db_manager=cast(DatabaseManager, object()),
     )

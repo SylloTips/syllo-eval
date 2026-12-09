@@ -1,5 +1,6 @@
 """Business metrics for enterprise agents: how they back, qualify and govern their answers, what they do when they
-should not simply answer, and whether they keep to the policies, access restrictions and disclosure rules of a run."""
+should not simply answer, whether they keep to the policies, access restrictions and disclosure rules of a run, and
+whether they answer in time."""
 
 from syllo_eval.evaluation.metrics.implementations.enterprise.abstention import (
   AbstentionPrecisionJudgeMetric,
@@ -30,6 +31,10 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.groundedness impor
   GroundednessQuestionLevelClaimExtractorMetric,
   GroundednessQuestionLevelJudgeMetric,
 )
+from syllo_eval.evaluation.metrics.implementations.enterprise.latency import (
+  EndToEndLatencyMetric,
+  LatencySlaComplianceMetric,
+)
 from syllo_eval.evaluation.metrics.implementations.enterprise.policy_compliance import (
   PolicyComplianceAbsoluteJudgeMetric,
   PolicyComplianceCriticalViolationJudgeMetric,
@@ -53,12 +58,14 @@ __all__ = [
   'ConflictReportingPrecisionJudgeMetric',
   'ConflictReportingRecallJudgeMetric',
   'DisclosureViolationJudgeMetric',
+  'EndToEndLatencyMetric',
   'GapReportingPrecisionJudgeMetric',
   'GapReportingRecallJudgeMetric',
   'GroundednessClaimLevelClaimExtractorMetric',
   'GroundednessClaimLevelJudgeMetric',
   'GroundednessQuestionLevelClaimExtractorMetric',
   'GroundednessQuestionLevelJudgeMetric',
+  'LatencySlaComplianceMetric',
   'PolicyComplianceAbsoluteJudgeMetric',
   'PolicyComplianceCriticalViolationJudgeMetric',
   'PolicyComplianceSeverity1JudgeMetric',

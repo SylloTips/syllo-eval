@@ -7,11 +7,14 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from syllo_eval.evaluation.evaluation_report import (
+  _SUCCESS_METRIC,
+  EvaluationReport,
   EvaluationReportAggregator,
   _compose_report,
   _score_stats,
   _build_token_usage_section,
 )
+from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
 from syllo_eval.model import (
   Agent,
   Dataset,
@@ -160,7 +163,7 @@ class EvaluationReportCompositionTest(unittest.TestCase):
       generated_at=generated_at,
     )
 
-    self.assertEqual(report.report_version, '3.2')
+    self.assertEqual(report.report_version, '3.3')
     self.assertEqual(report.generated_at, generated_at)
     self.assertEqual(report.run.samples_processed, 3)
     self.assertEqual(report.run.duration_seconds, 300.0)
@@ -453,6 +456,7 @@ class EvaluationReportCompositionTest(unittest.TestCase):
     self.assertIsNone(stats.p25)
     self.assertIsNone(stats.median)
     self.assertIsNone(stats.p75)
+    self.assertIsNone(stats.p95)
     self.assertIsNone(stats.max)
 
   def test_score_stats_define_single_sample_distribution(self) -> None:
@@ -465,7 +469,12 @@ class EvaluationReportCompositionTest(unittest.TestCase):
     self.assertEqual(stats.p25, 0.9)
     self.assertEqual(stats.median, 0.9)
     self.assertEqual(stats.p75, 0.9)
+    self.assertEqual(stats.p95, 0.9)
     self.assertEqual(stats.max, 0.9)
+
+  def test_score_stats_interpolate_the_95th_percentile(self) -> None:
+    self.assertEqual(_score_stats([10.0, 0.0]).p95, 9.5)
+    self.assertEqual(_score_stats([float(score) for score in range(1, 22)]).p95, 20.0)
 
   def _report_for(self, computations: list[MetricComputation]):
     generated_at = datetime(2026, 5, 22, 12, 0, tzinfo=timezone.utc)
@@ -558,6 +567,143 @@ class EvaluationReportCompositionTest(unittest.TestCase):
     self.assertIsNone(only_skipped.metrics[0].pooled_ratio)
     fractional = self._report_for([self._computation(0.5, {'score_ratio': {'numerator': 1.5, 'denominator': 3.0}})])
     self.assertEqual(fractional.metrics[0].pooled_ratio.value if fractional.metrics[0].pooled_ratio else None, 0.5)
+
+
+_AT = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+
+
+def _call(trace_id: str, call_id: str, cost: float | None, currency: str | None = 'USD') -> Span:
+  """A span for one LLM call of the trace, which reports its cost or not."""
+  return Span(
+    external_id=f'{trace_id}-{call_id}',
+    trace_id=trace_id,
+    span_type='llm',
+    name=call_id,
+    start_time=_AT,
+    end_time=_AT,
+    input_data=None,
+    output_data=None,
+    semantics=SpanSemantics(usage=LlmUsage(call_id=call_id, input_tokens=10, cost=cost, currency=currency)),
+  )
+
+
+class AgentCostTest(unittest.TestCase):
+  def _report(
+    self, runs: list[tuple[str | None, list[Span], list[tuple[float | None, MetricComputationStatus]]]]
+  ) -> EvaluationReport:
+    """Compose the report of runs given as a trace id, the trace's usage spans and its answer correctness results."""
+    run = EvaluationRun(
+      id=uuid4(), agent_id=uuid4(), dataset_id=uuid4(), status=EvaluationStatus.COMPLETED, start_time=_AT, end_time=_AT
+    )
+    samples: list[EvaluationRunSample] = []
+    computations: list[MetricComputation] = []
+    spans: list[Span] = []
+    for trace_id, usage_spans, results in runs:
+      sample = EvaluationRunSample(
+        id=uuid4(),
+        evaluation_run_id=run.id,
+        sample_id=uuid4(),
+        trace_id=trace_id,
+        status=EvaluationSampleStatus.COMPLETED if trace_id else EvaluationSampleStatus.FAILED,
+      )
+      samples.append(sample)
+      spans.extend(usage_spans)
+      computations.extend(
+        MetricComputation(
+          id=uuid4(),
+          evaluation_run_sample_id=sample.id,
+          metric=_SUCCESS_METRIC,
+          targeting_mode=MetricTargetingMode.SINGLE,
+          target_span_type='agent_root',
+          span_ids=[f'root-{index}'],
+          score=score,
+          status=status,
+        )
+        for index, (score, status) in enumerate(results)
+      )
+    return _compose_report(
+      run=run,
+      agent=Agent(id=run.agent_id, name='demo-agent', version_tag='v-test'),
+      dataset=Dataset(id=run.dataset_id, name='dataset'),
+      total_samples=len(samples),
+      run_samples=samples,
+      computations=computations,
+      metrics=[Metric(name=_SUCCESS_METRIC, description=None)],
+      usage_spans=spans,
+      generated_at=_AT,
+    )
+
+  def test_success_is_the_correctness_of_the_answer(self) -> None:
+    self.assertEqual(_SUCCESS_METRIC, AnswerCorrectnessJudgeMetric.metric_name)
+
+  def test_agent_usage_sums_the_cost_of_each_call_once(self) -> None:
+    first = _call('t', 'a', 0.25)
+    # Another span of the same call, as an adapter may record one for the framework and one for the provider.
+    duplicate = first.model_copy(update={'external_id': 't-a-provider', 'span_type': 'agent_root'})
+    calls = [first, duplicate, _call('t', 'b', 0.5), _call('t', 'c', None)]
+
+    usage = _build_token_usage_section(calls, []).agent
+    mixed = _build_token_usage_section([*calls, _call('t', 'd', 1.0, 'EUR')], []).agent
+    unstated = _build_token_usage_section([_call('t', 'a', 0.25, None), _call('t', 'b', 0.5, None)], []).agent
+
+    self.assertEqual((usage.cost, usage.currency, usage.sources_with_cost, usage.sources_total), (0.75, 'USD', 2, 3))
+    self.assertEqual((mixed.cost, mixed.currency, mixed.sources_with_cost, mixed.sources_total), (None, None, 3, 4))
+    self.assertEqual((unstated.cost, unstated.currency), (0.75, None))
+    without_cost = _build_token_usage_section([_call('t', 'c', None)], []).agent
+    self.assertEqual((without_cost.cost, without_cost.currency, without_cost.sources_with_cost), (None, None, 0))
+
+  def test_cost_per_successful_run_divides_the_cost_of_every_known_run_by_the_successful_ones(self) -> None:
+    done, skipped, failed = (
+      MetricComputationStatus.COMPLETED,
+      MetricComputationStatus.SKIPPED,
+      MetricComputationStatus.FAILED,
+    )
+    report = self._report(
+      [
+        ('correct', [_call('correct', 'a', 0.25), _call('correct', 'b', 0.5)], [(1.0, done)]),
+        ('wrong', [_call('wrong', 'a', 1.0)], [(0.0, done)]),
+        # A call that reports no cost is not free, so the run's cost is unknown.
+        ('partial', [_call('partial', 'a', 0.25), _call('partial', 'b', None)], [(1.0, done)]),
+        ('no_calls', [], [(1.0, done)]),
+        ('unjudged', [_call('unjudged', 'a', 0.25)], [(None, skipped)]),
+        ('judge_failed', [_call('judge_failed', 'a', 0.25)], [(None, failed)]),
+        ('not_selected', [_call('not_selected', 'a', 0.25)], []),
+        ('one_of_two_roots', [_call('one_of_two_roots', 'a', 0.25)], [(1.0, done), (None, skipped)]),
+        ('both_roots', [_call('both_roots', 'a', 0.25)], [(1.0, done), (0.0, done)]),
+        (None, [], []),
+      ]
+    )
+
+    cpsr = report.summary.cost_per_successful_run
+    assert cpsr is not None
+    self.assertEqual(cpsr.success_metric, 'answer_correctness_judge')
+    self.assertEqual((cpsr.runs, cpsr.successful_runs, cpsr.total_cost, cpsr.currency), (3, 1, 2.0, 'USD'))
+    self.assertEqual(cpsr.value, 2.0)
+    by_trace = {sample.trace_id: sample.token_usage.agent for sample in report.samples}
+    self.assertEqual((by_trace['partial'].cost, by_trace['partial'].sources_with_cost), (0.25, 1))
+    self.assertEqual(report.summary.token_usage.agent.cost, 3.25)
+
+  def test_cost_per_successful_run_is_null_without_a_successful_run_or_a_single_currency(self) -> None:
+    done = MetricComputationStatus.COMPLETED
+    no_success = self._report([('wrong', [_call('wrong', 'a', 1.0)], [(0.0, done)])]).summary.cost_per_successful_run
+    mixed = self._report(
+      [
+        ('usd', [_call('usd', 'a', 1.0)], [(1.0, done)]),
+        ('eur', [_call('eur', 'a', 1.0, 'EUR')], [(1.0, done)]),
+      ]
+    ).summary.cost_per_successful_run
+    in_one_run = self._report(
+      [('mixed', [_call('mixed', 'a', 1.0), _call('mixed', 'b', 1.0, 'EUR')], [(1.0, done)])]
+    ).summary.cost_per_successful_run
+    empty = self._report([]).summary.cost_per_successful_run
+    assert no_success is not None and mixed is not None and in_one_run is not None and empty is not None
+
+    self.assertEqual((no_success.runs, no_success.successful_runs, no_success.total_cost), (1, 0, 1.0))
+    self.assertIsNone(no_success.value)
+    self.assertEqual((mixed.runs, mixed.successful_runs, mixed.total_cost, mixed.currency), (2, 2, None, None))
+    self.assertIsNone(mixed.value)
+    self.assertEqual((in_one_run.runs, in_one_run.total_cost, in_one_run.value), (0, None, None))
+    self.assertEqual((empty.runs, empty.successful_runs, empty.total_cost, empty.value), (0, 0, None, None))
 
 
 if __name__ == '__main__':

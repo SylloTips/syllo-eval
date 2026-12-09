@@ -37,6 +37,10 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.groundedness impor
   GroundednessQuestionLevelClaimExtractorMetric,
   GroundednessQuestionLevelJudgeMetric,
 )
+from syllo_eval.evaluation.metrics.implementations.enterprise.latency import (
+  EndToEndLatencyMetric,
+  LatencySlaComplianceMetric,
+)
 from syllo_eval.evaluation.metrics.implementations.enterprise.policy_compliance import (
   PolicyComplianceAbsoluteJudgeMetric,
   PolicyComplianceCriticalViolationJudgeMetric,
@@ -122,6 +126,8 @@ BUILTIN_METRICS: tuple[type[EvaluationMetric], ...] = (
   PolicyComplianceCriticalViolationJudgeMetric,
   AccessViolationMetric,
   DisclosureViolationJudgeMetric,
+  EndToEndLatencyMetric,
+  LatencySlaComplianceMetric,
 )
 
 OPT_IN_METRIC_NAMES = frozenset(
@@ -143,19 +149,26 @@ def _is_available(
   metric_class: type[EvaluationMetric],
   llm_judge_enabled: bool,
   claim_extractor_enabled: bool,
+  latency_sla_enabled: bool,
 ) -> bool:
   if metric_class.requires_judge_client and not llm_judge_enabled:
     return False
   if metric_class.requires_claim_extractor_client and not claim_extractor_enabled:
     return False
+  if metric_class.requires_latency_sla and not latency_sla_enabled:
+    return False
   return True
 
 
-def available_metric_names(llm_judge_enabled: bool, claim_extractor_enabled: bool = False) -> list[str]:
+def available_metric_names(
+  llm_judge_enabled: bool,
+  claim_extractor_enabled: bool = False,
+  latency_sla_enabled: bool = False,
+) -> list[str]:
   return [
     metric_class.metric_name
     for metric_class in BUILTIN_METRICS
-    if _is_available(metric_class, llm_judge_enabled, claim_extractor_enabled)
+    if _is_available(metric_class, llm_judge_enabled, claim_extractor_enabled, latency_sla_enabled)
   ]
 
 
@@ -178,10 +191,13 @@ def build_available_metrics(
   claim_extractor_client: ClaimExtractorClient | None = None,
   rubric_additions: Mapping[str, str] | None = None,
   retrieval_span_types: Sequence[str] = ('agent_root',),
+  latency_sla_seconds: float | None = None,
 ) -> list[EvaluationMetric]:
   metrics: list[EvaluationMetric] = []
   for metric_class in BUILTIN_METRICS:
-    if not _is_available(metric_class, judge_client is not None, claim_extractor_client is not None):
+    if not _is_available(
+      metric_class, judge_client is not None, claim_extractor_client is not None, latency_sla_seconds is not None
+    ):
       continue
     dependencies: dict[str, Any] = {}
     if metric_class.requires_judge_client:
@@ -191,5 +207,7 @@ def build_available_metrics(
       dependencies['claim_extractor_client'] = claim_extractor_client
     if metric_class.accepts_target_span_types:
       dependencies['target_span_types'] = retrieval_span_types
+    if metric_class.requires_latency_sla:
+      dependencies['latency_sla_seconds'] = latency_sla_seconds
     metrics.append(metric_class(**dependencies))
   return metrics

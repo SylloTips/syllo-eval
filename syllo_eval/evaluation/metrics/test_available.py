@@ -1,4 +1,6 @@
+import asyncio
 import unittest
+from datetime import timedelta
 
 from syllo_eval.evaluation.claim_extractor import ClaimExtractionResult, ClaimExtractorMessage
 from syllo_eval.evaluation.judge import LlmJudgeRequest, LlmJudgeResponse
@@ -9,6 +11,7 @@ from syllo_eval.evaluation.metrics.available import (
   build_available_metrics,
   required_clients,
 )
+from syllo_eval.evaluation.metrics.test_support import span
 
 
 class _FakeJudgeClient:
@@ -137,8 +140,9 @@ class MetricClientRequirementsTest(unittest.TestCase):
     ]
     judge_only = available_metric_names(llm_judge_enabled=True)
 
-    self.assertEqual(judge_only[-10:], [*policy, 'access_violation', 'disclosure_violation_judge'])
-    self.assertEqual(available_metric_names(llm_judge_enabled=False)[-1], 'access_violation')
+    start = judge_only.index(policy[0])
+    self.assertEqual(judge_only[start : start + 10], [*policy, 'access_violation', 'disclosure_violation_judge'])
+    self.assertIn('access_violation', available_metric_names(llm_judge_enabled=False))
     self.assertEqual(required_clients(policy), MetricClientRequirements(judge=True))
     self.assertEqual(required_clients(['access_violation']), MetricClientRequirements())
     self.assertEqual(required_clients(['disclosure_violation_judge']), MetricClientRequirements(judge=True))
@@ -153,6 +157,20 @@ class MetricClientRequirementsTest(unittest.TestCase):
     without_judge = {metric.name for metric in build_available_metrics()}
     self.assertIn('access_violation', without_judge)
     self.assertFalse(set(policy) & without_judge)
+
+  def test_latency_metrics_need_no_client_and_the_compliance_needs_a_latency_sla(self) -> None:
+    latency = ['end_to_end_latency_seconds', 'latency_sla_compliance']
+    without_sla = available_metric_names(llm_judge_enabled=True, claim_extractor_enabled=True)
+
+    self.assertEqual(without_sla[-1], latency[0])
+    self.assertEqual(available_metric_names(llm_judge_enabled=False, latency_sla_enabled=True)[-2:], latency)
+    self.assertEqual(required_clients(latency), MetricClientRequirements())
+    self.assertEqual([metric.name for metric in build_available_metrics()][-1], latency[0])
+    built = {metric.name: metric for metric in build_available_metrics(latency_sla_seconds=2.5)}
+    root = span()
+    root.end_time = root.start_time + timedelta(seconds=3)
+    result = asyncio.run(built[latency[1]].compute(root, {}))
+    self.assertEqual((result.score, (result.metadata or {})['latency_sla_seconds']), (0.0, 2.5))
 
   def test_unknown_and_empty_selections_require_no_clients(self) -> None:
     self.assertFalse(required_clients([]).judge)
@@ -179,6 +197,8 @@ class BuiltinMetricDeclarationTest(unittest.TestCase):
           dependencies['judge_client'] = _FakeJudgeClient()
         if metric_class.requires_claim_extractor_client:
           dependencies['claim_extractor_client'] = _FakeClaimExtractorClient()
+        if metric_class.requires_latency_sla:
+          dependencies['latency_sla_seconds'] = 1.0
 
         metric = metric_class(**dependencies)  # type: ignore[arg-type]
 

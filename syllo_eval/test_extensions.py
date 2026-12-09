@@ -882,6 +882,48 @@ class TestExtensionPoints(unittest.IsolatedAsyncioTestCase):
     build_judge.assert_not_called()
     await execution.close()
 
+  async def test_latency_sla_enables_its_metric_and_is_recorded_in_the_run_snapshot(self) -> None:
+    def service(latency_sla_seconds: float | None) -> EvaluationService:
+      return EvaluationService(
+        settings=Settings(evaluation=EvaluationSettings(latency_sla_seconds=latency_sla_seconds)),
+        db_manager=cast(DatabaseManager, object()),
+        trace_integration=MagicMock(),
+      )
+
+    without_sla, with_sla = service(None), service(2.5)
+    self.assertIn('end_to_end_latency_seconds', without_sla._resolve_metric_names(None))
+    self.assertNotIn('latency_sla_compliance', without_sla.available_metric_names())
+    self.assertIn('latency_sla_compliance', with_sla._resolve_metric_names(None))
+    with (
+      patch('syllo_eval.service.MetricRegistry.sync_with_persistence', new_callable=AsyncMock),
+      patch('syllo_eval.service.MetricPlanner') as planner_factory,
+    ):
+      execution = await with_sla._build_execution_from_plan(
+        agent_id=uuid4(),
+        dataset_id=uuid4(),
+        selected_metric_names=['latency_sla_compliance'],
+        planned_sample_ids=[],
+        max_concurrent_samples=None,
+        max_concurrent_tasks=None,
+        sample_trace_timeout=None,
+        sample_compute_timeout=None,
+      )
+    await execution.close()
+
+    self.assertEqual(cast(dict[str, object], execution.config.config)['latency_sla_seconds'], 2.5)
+    metric = cast(Any, planner_factory.call_args).kwargs['metric_registry'].get('latency_sla_compliance')
+    root = Span(
+      external_id='root',
+      trace_id='trace',
+      span_type='agent_root',
+      name='run',
+      start_time=datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc),
+      end_time=datetime(2026, 12, 9, 12, 0, 3, tzinfo=timezone.utc),
+      input_data=None,
+      output_data=None,
+    )
+    self.assertEqual((await metric.compute(root, {})).metadata['latency_sla_seconds'], 2.5)
+
   async def test_judge_closes_when_later_provider_construction_fails(self) -> None:
     judge = MagicMock(aclose=AsyncMock())
     service = EvaluationService(
