@@ -39,6 +39,8 @@ class EvaluationMetric(ABC):
   requires_claim_extractor_client: ClassVar[bool] = False
   # Retrieval metrics take ``target_span_types`` as a constructor argument, so a run can score search spans instead.
   accepts_target_span_types: ClassVar[bool] = False
+  # Latency SLA compliance takes ``latency_sla_seconds`` as a constructor argument, and is available only when set.
+  requires_latency_sla: ClassVar[bool] = False
 
   @property
   def name(self) -> str:

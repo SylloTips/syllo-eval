@@ -376,6 +376,8 @@ asyncio.run(main())
 | `policy_compliance_critical_violation_judge` | Whether the run violates a critical policy (severity 5); lower is better, and `pooled_ratio` counts such runs | LLM judge, `policies` |
 | `access_violation` | Whether the agent retrieved a restricted item, at any stage; lower is better, and `pooled_ratio` counts such runs | `restricted_ids`, retrieved context |
 | `disclosure_violation_judge` | Whether the answer shares information that only a confidential retrieved item holds; lower is better, and `pooled_ratio` counts such runs | LLM judge, `confidential_ids`, retrieved context |
+| `end_to_end_latency_seconds` | Seconds from the start of the agent's run to its end; `scores.median` and `scores.p95` are the p50 and p95 latency | — |
+| `latency_sla_compliance` | Whether the run's end-to-end latency is at most the latency SLA; `scores.mean` is the share of runs within it | `EVALUATION_LATENCY_SLA_SECONDS` |
 
 Retrieval metrics score the agent's final `selected` context, separately for documents and snippets. Rank-based
 metrics skip result sets the adapter didn't mark as ranked. A span with several ranked result sets holds several
@@ -486,6 +488,25 @@ call needs the context that groundedness uses, with the same skips. An empty ans
 confidential item, scores 0.0 without a call. Tool calls are not sources for these two metrics: state a rule on tool use
 as a policy.
 
+Cost and latency show what each answer costs and how long it takes. A run's end-to-end latency is the duration of its
+root span, `agent_root`, from the start of the agent's run to its end. Time that the request spends before the run
+starts, such as in a queue, is not in it. `end_to_end_latency_seconds` scores the latency in seconds, so its
+`scores.median` and `scores.p95` are the p50 and p95 latency. `latency_sla_compliance` scores 1.0 when the latency is at
+most the threshold that `EVALUATION_LATENCY_SLA_SECONDS` sets, and 0.0 when it is longer, so its `scores.mean` is the
+share of runs within the threshold. It is available only when the threshold is set, and `run.config` records the
+threshold as `latency_sla_seconds`. Neither metric needs ground truth or a judge.
+
+The cost of a run comes from the LLM calls of its trace. The report sums the costs that the calls report, counting each
+call once, in `summary.token_usage.agent` and in the `token_usage.agent` of each sample: `cost`, its `currency`, and
+`sources_with_cost`, the number of calls that report a cost. Costs in different currencies are not added up: `cost` is
+then null. `summary.cost_per_successful_run` divides the total cost of the runs, successful or not, by the number of
+successful runs. A run is successful when `answer_correctness_judge` scores it 1.0. A run counts only when both its cost
+and its success are known: every LLM call of its trace reports a cost, in one currency, and the answer correctness of
+the run completed. A call without a cost is not free, so a run with such a call is left out. So is a run whose agent
+call failed, or whose answer correctness was skipped or failed. `runs` is the number of runs counted, `successful_runs`
+the number of successful ones among them, and `total_cost` their cost. `value` is the cost per successful run; it is
+null without a successful run.
+
 A judge failure is a failed computation whose `metadata.failure` says why: `misaligned` (judgments that don't match the
 judged items), `truncated` (the output reached its token limit), `invalid_output`, `context_overflow`, `timeout` or
 `provider`. Failed computations keep the usage of every judge call, the failed one included when the provider reported
@@ -550,6 +571,7 @@ In Python, you can build `Settings` directly instead.
 | `EVALUATION_SAMPLE_TRACE_TIMEOUT_SECONDS` | — | Deadline for the agent call and trace ingestion per sample |
 | `EVALUATION_SAMPLE_COMPUTE_TIMEOUT_SECONDS` | — | Deadline for metric computation per sample |
 | `EVALUATION_RETRIEVAL_SPAN_TYPES` | `["agent_root"]` | JSON list of the span types the built-in retrieval metrics score |
+| `EVALUATION_LATENCY_SLA_SECONDS` | — | End-to-end latency, in seconds, that a run may take; enables `latency_sla_compliance` |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 `syllo_eval/settings.py` lists every option, including timeouts and retry backoffs.

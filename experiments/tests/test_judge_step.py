@@ -60,6 +60,7 @@ class JudgeMetricsTest(unittest.TestCase):
         sample_trace_timeout=None,
         sample_compute_timeout=None,
         retrieval_span_types=(),
+        latency_sla_seconds=None,
       )
       with self.subTest(benchmark=benchmark):
         self.assertEqual(cast(dict[str, str], snapshot['prompt_versions'])[metrics[-1].name], 'v2')

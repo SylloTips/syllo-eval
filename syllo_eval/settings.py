@@ -145,6 +145,8 @@ class EvaluationSettings(EnvSettings):
   # Span types the built-in retrieval metrics score: the agent's final context by default, or for example the span
   # type an adapter gives each search call, to score one search at a time.
   retrieval_span_types: tuple[str, ...] = Field(default=('agent_root',), min_length=1)
+  # The end-to-end latency, in seconds, that the business accepts for a run; setting it enables latency SLA compliance.
+  latency_sla_seconds: float | None = Field(default=None, gt=0)
 
   @field_validator('retrieval_span_types')
   @classmethod

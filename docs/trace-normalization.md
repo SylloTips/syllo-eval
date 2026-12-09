@@ -63,6 +63,10 @@ EvaluationService(
   Disclosure violation looks up `confidential_ids` the same way, and judges the answer against the context that
   groundedness uses, with its skips, when that context holds a confidential item.
 - LLM usage is optional (missing is not zero) and is counted once per trace/call identity, separately from judge usage.
+  Record each call's `cost` with its `currency`: the report sums the costs of a run's calls, and the cost per
+  successful run leaves out a run unless every call reports a cost, in one currency.
+- The `agent_root` span's start and end times are the run's end-to-end latency, which the latency metrics score. Record
+  when the agent's run starts and ends, not when the trace is exported.
 
 ## Request-ID lookup
 

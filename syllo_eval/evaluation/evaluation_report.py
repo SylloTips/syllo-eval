@@ -1,9 +1,9 @@
 import asyncio
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timezone
-from math import ceil, floor
+from math import ceil, floor, fsum
 from typing import Any
 from uuid import UUID
 
@@ -25,10 +25,12 @@ from syllo_eval.model import (
   Span,
 )
 
-_REPORT_VERSION = '3.2'
+_REPORT_VERSION = '3.3'
 _TOKEN_USAGE_KEYS = ('input_tokens', 'output_tokens', 'total_tokens', 'cached_input_tokens')
 _FAILURE_PHASES = ('agent_call', 'trace_fetch', 'metric_compute', 'unknown')
 _FAILURE_PHASE_SET = set(_FAILURE_PHASES)
+# The metric whose score 1.0 makes a run successful, for the cost per successful run: the correctness of its answer.
+_SUCCESS_METRIC = 'answer_correctness_judge'
 
 
 class EvaluationReportNotAvailableError(Exception):
@@ -91,14 +93,40 @@ class EvaluationReportTokenUsage(BaseModel):
   sources_total: int
 
 
+class EvaluationReportAgentTokenUsage(EvaluationReportTokenUsage):
+  """The agent's usage, with the summed cost of the calls that report one (``sources_with_cost``). The cost is null
+  when no call reports one, or when the calls report costs in different currencies."""
+
+  cost: float | None = None
+  currency: str | None = None
+  sources_with_cost: int = 0
+
+
 class EvaluationReportJudgeTokenUsage(EvaluationReportTokenUsage):
   calls: int
   cache_creation_input_tokens: int | None = None
 
 
 class EvaluationReportTokenUsageSection(BaseModel):
-  agent: EvaluationReportTokenUsage
+  agent: EvaluationReportAgentTokenUsage
   judge: EvaluationReportJudgeTokenUsage
+
+
+class EvaluationReportCostPerSuccessfulRun(BaseModel):
+  """The agent's cost per successful run: the total cost of the runs whose cost and success are known, successful or
+  not, over the successful ones.
+
+  A run's cost is known when every call of its trace reports a cost, in one currency. A run is successful when every
+  computation of ``success_metric`` for the run scores 1.0, and its success is known when they all completed. The total
+  cost is null without such runs or when their currencies differ, and the value is also null without a successful run.
+  """
+
+  success_metric: str
+  runs: int
+  successful_runs: int
+  total_cost: float | None
+  currency: str | None
+  value: float | None
 
 
 class EvaluationReportSummary(BaseModel):
@@ -106,6 +134,7 @@ class EvaluationReportSummary(BaseModel):
   latency_seconds: EvaluationReportLatencyStats
   metric_computations: EvaluationReportMetricComputationCounts
   token_usage: EvaluationReportTokenUsageSection
+  cost_per_successful_run: EvaluationReportCostPerSuccessfulRun | None = None
 
 
 class EvaluationReportMetricCoverage(BaseModel):
@@ -126,6 +155,7 @@ class EvaluationReportScoreStats(BaseModel):
   p25: float | None
   median: float | None
   p75: float | None
+  p95: float | None = None
   max: float | None
 
 
@@ -332,7 +362,14 @@ def _compose_report(
     dataset=EvaluationReportDataset(id=dataset.id, name=dataset.name, total_samples=total_samples),
     observed_metrics=observed_metrics,
     selected_metrics=list(selected_metrics),
-    summary=_build_summary(run_samples, computations, usage_spans, run_duration, expected_samples),
+    summary=_build_summary(
+      run_samples,
+      computations,
+      usage_spans,
+      run_duration,
+      expected_samples,
+      _cost_per_successful_run(run_samples, computations_by_sample, spans_by_trace),
+    ),
     metrics=[
       _build_metric_report(metric_name, metric_metadata.get(metric_name), expected_samples, computations)
       for metric_name in sorted(set(selected_metrics) | set(observed_metrics))
@@ -355,6 +392,7 @@ def _build_summary(
   usage_spans: Sequence[Span],
   run_duration: float | None,
   expected_samples: int,
+  cost_per_successful_run: EvaluationReportCostPerSuccessfulRun,
 ) -> EvaluationReportSummary:
   succeeded = sum(1 for run_sample in run_samples if run_sample.status == EvaluationSampleStatus.COMPLETED)
   failed = sum(1 for run_sample in run_samples if run_sample.status == EvaluationSampleStatus.FAILED)
@@ -383,7 +421,75 @@ def _build_summary(
       skipped=computation_counts[MetricComputationStatus.SKIPPED],
     ),
     token_usage=_build_token_usage_section(usage_spans, computations),
+    cost_per_successful_run=cost_per_successful_run,
   )
+
+
+def _cost_per_successful_run(
+  run_samples: Sequence[EvaluationRunSample],
+  computations_by_sample: Mapping[UUID, Sequence[MetricComputation]],
+  spans_by_trace: Mapping[str, Sequence[Span]],
+) -> EvaluationReportCostPerSuccessfulRun:
+  """Divide the cost of the runs whose cost and success are known by the number of successful ones among them."""
+  costs: list[tuple[float, str | None]] = []
+  successful_runs = 0
+  for run_sample in run_samples:
+    cost = _run_cost(spans_by_trace.get(run_sample.trace_id or '', ()))
+    success = _run_success(computations_by_sample[run_sample.id])
+    if cost is None or success is None:
+      continue
+    costs.append(cost)
+    if success:
+      successful_runs += 1
+  total_cost, currency = _summed_cost(costs)
+  return EvaluationReportCostPerSuccessfulRun(
+    success_metric=_SUCCESS_METRIC,
+    runs=len(costs),
+    successful_runs=successful_runs,
+    total_cost=total_cost,
+    currency=currency,
+    value=total_cost / successful_runs if total_cost is not None and successful_runs else None,
+  )
+
+
+def _run_cost(usage_spans: Sequence[Span]) -> tuple[float, str | None] | None:
+  """The cost of a run whose every call reports one, in one currency. A call without a cost is not free, so a run with
+  one has no known cost, nor has a run without calls, whose costs sum to nothing."""
+  costs = _call_costs(usage_spans)
+  if costs.keys() != {_span_usage_key(span) for span in usage_spans}:
+    return None
+  total, currency = _summed_cost(costs.values())
+  return None if total is None else (total, currency)
+
+
+def _run_success(computations: Sequence[MetricComputation]) -> bool | None:
+  """Whether the success metric scores the run 1.0; ``None`` unless all its computations of the run completed."""
+  scores = [
+    computation.score if computation.status == MetricComputationStatus.COMPLETED else None
+    for computation in computations
+    if computation.metric == _SUCCESS_METRIC
+  ]
+  if not scores or None in scores:
+    return None
+  return all(score == 1.0 for score in scores)
+
+
+def _call_costs(usage_spans: Sequence[Span]) -> dict[tuple[str, str], tuple[float, str | None]]:
+  """The cost and currency of each call that reports a cost, from the first of its spans that does."""
+  costs: dict[tuple[str, str], tuple[float, str | None]] = {}
+  for span in usage_spans:
+    usage = span.semantics.usage
+    if usage is not None and usage.cost is not None:
+      costs.setdefault(_span_usage_key(span), (usage.cost, usage.currency))
+  return costs
+
+
+def _summed_cost(costs: Collection[tuple[float, str | None]]) -> tuple[float | None, str | None]:
+  """The sum of costs in one currency, and the currency; ``(None, None)`` without costs or when currencies differ."""
+  currencies = {currency for _, currency in costs}
+  if len(currencies) != 1:
+    return None, None
+  return fsum(cost for cost, _ in costs), currencies.pop()
 
 
 def _build_metric_report(
@@ -543,6 +649,7 @@ def _score_stats(scores: Sequence[float]) -> EvaluationReportScoreStats:
       p25=None,
       median=None,
       p75=None,
+      p95=None,
       max=None,
     )
 
@@ -557,6 +664,7 @@ def _score_stats(scores: Sequence[float]) -> EvaluationReportScoreStats:
       p25=score,
       median=score,
       p75=score,
+      p95=score,
       max=score,
     )
 
@@ -568,6 +676,7 @@ def _score_stats(scores: Sequence[float]) -> EvaluationReportScoreStats:
     p25=_percentile(sorted_scores, 0.25),
     median=statistics.median(sorted_scores),
     p75=_percentile(sorted_scores, 0.75),
+    p95=_percentile(sorted_scores, 0.95),
     max=sorted_scores[-1],
   )
 
@@ -577,7 +686,7 @@ def _latency_stats(durations: Sequence[float], total_wall_time: float | None) ->
   return EvaluationReportLatencyStats(
     mean=stats.mean,
     median=stats.median,
-    p95=_percentile(sorted(durations), 0.95) if durations else None,
+    p95=stats.p95,
     min=stats.min,
     max=stats.max,
     total_wall_time=total_wall_time,
@@ -627,8 +736,17 @@ def _build_token_usage_section(
     for usage in _judge_token_usages(computations)
     if isinstance(tokens := usage.get('cache_creation_input_tokens'), int)
   ]
+  call_costs = _call_costs(usage_spans)
+  cost, currency = _summed_cost(call_costs.values())
   return EvaluationReportTokenUsageSection(
-    agent=_sum_token_usage(_span_token_usages(usage_spans), len({_span_usage_key(span) for span in usage_spans})),
+    agent=EvaluationReportAgentTokenUsage(
+      **_sum_token_usage(
+        _span_token_usages(usage_spans), len({_span_usage_key(span) for span in usage_spans})
+      ).model_dump(),
+      cost=cost,
+      currency=currency,
+      sources_with_cost=len(call_costs),
+    ),
     judge=EvaluationReportJudgeTokenUsage(
       **_sum_token_usage(_judge_token_usages(computations), len(computations)).model_dump(),
       calls=sum(

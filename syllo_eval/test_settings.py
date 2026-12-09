@@ -22,6 +22,7 @@ class SettingsTest(unittest.TestCase):
     self.assertEqual(settings.evaluation.max_concurrent_tasks, 10)
     self.assertIsNone(settings.evaluation.sample_trace_timeout)
     self.assertIsNone(settings.evaluation.sample_compute_timeout)
+    self.assertIsNone(settings.evaluation.latency_sla_seconds)
     self.assertIsNone(settings.llm_judge.provider)
 
   def test_deployment_defaults_are_stable(self) -> None:
@@ -49,6 +50,15 @@ class SettingsTest(unittest.TestCase):
       self.assertEqual(EvaluationSettings().retrieval_span_types, ('retrieval',))
     for value in ('[]', '[" "]'):
       with self.subTest(value=value), patch.dict(os.environ, {'EVALUATION_RETRIEVAL_SPAN_TYPES': value}, clear=True):
+        with self.assertRaises(ValueError):
+          EvaluationSettings()
+
+  def test_latency_sla_is_a_positive_number_of_seconds(self) -> None:
+    for value, expected in (('2.5', 2.5), (' ', None)):
+      with self.subTest(value=value), patch.dict(os.environ, {'EVALUATION_LATENCY_SLA_SECONDS': value}, clear=True):
+        self.assertEqual(EvaluationSettings().latency_sla_seconds, expected)
+    for value in ('0', '-1', 'nan', 'soon'):
+      with self.subTest(value=value), patch.dict(os.environ, {'EVALUATION_LATENCY_SLA_SECONDS': value}, clear=True):
         with self.assertRaises(ValueError):
           EvaluationSettings()
 
