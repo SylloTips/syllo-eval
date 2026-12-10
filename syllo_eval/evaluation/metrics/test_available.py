@@ -6,6 +6,7 @@ from syllo_eval.evaluation.claim_extractor import ClaimExtractionResult, ClaimEx
 from syllo_eval.evaluation.judge import LlmJudgeRequest, LlmJudgeResponse
 from syllo_eval.evaluation.metrics.available import (
   BUILTIN_METRICS,
+  CONSISTENCY_METRICS,
   MetricClientRequirements,
   available_metric_names,
   build_available_metrics,
@@ -172,6 +173,23 @@ class MetricClientRequirementsTest(unittest.TestCase):
     result = asyncio.run(built[latency[1]].compute(root, {}))
     self.assertEqual((result.score, (result.metadata or {})['latency_sla_seconds']), (0.0, 2.5))
 
+  def test_answer_consistency_is_left_out_of_a_run_and_built_only_for_a_consistency_evaluation(self) -> None:
+    name = 'answer_consistency_judge'
+    every_run_metric = available_metric_names(llm_judge_enabled=True, claim_extractor_enabled=True)
+
+    self.assertEqual([metric_class.metric_name for metric_class in CONSISTENCY_METRICS], [name])
+    self.assertNotIn(name, every_run_metric)
+    self.assertNotIn(name, {metric.name for metric in build_available_metrics(judge_client=_FakeJudgeClient())})
+    self.assertEqual(available_metric_names(llm_judge_enabled=False, metric_classes=CONSISTENCY_METRICS), [])
+    self.assertEqual(available_metric_names(llm_judge_enabled=True, metric_classes=CONSISTENCY_METRICS), [name])
+    self.assertEqual(required_clients([name]), MetricClientRequirements(judge=True))
+    self.assertEqual(build_available_metrics(metric_classes=CONSISTENCY_METRICS), [])
+    built = build_available_metrics(
+      judge_client=_FakeJudgeClient(), rubric_additions={name: 'Units must match.'}, metric_classes=CONSISTENCY_METRICS
+    )
+    self.assertEqual([metric.name for metric in built], [name])
+    self.assertTrue(getattr(built[0], 'build_system_prompt')().endswith('Units must match.'))
+
   def test_unknown_and_empty_selections_require_no_clients(self) -> None:
     self.assertFalse(required_clients([]).judge)
     self.assertFalse(required_clients(['not_a_metric']).judge)
@@ -183,14 +201,14 @@ class MetricClientRequirementsTest(unittest.TestCase):
 class BuiltinMetricDeclarationTest(unittest.TestCase):
   def test_every_builtin_declares_a_unique_non_empty_name(self) -> None:
     """``name`` now defaults to the class-level ``metric_name``; an unset one would silently be ''."""
-    names = [metric_class.metric_name for metric_class in BUILTIN_METRICS]
+    names = [metric_class.metric_name for metric_class in (*BUILTIN_METRICS, *CONSISTENCY_METRICS)]
 
     self.assertTrue(all(names), f'built-in metric missing metric_name: {names}')
     self.assertEqual(len(names), len(set(names)))
 
   def test_declared_dependencies_match_what_construction_needs(self) -> None:
     """A metric that needs a client but forgets to declare it would fail here, not at compute time."""
-    for metric_class in BUILTIN_METRICS:
+    for metric_class in (*BUILTIN_METRICS, *CONSISTENCY_METRICS):
       with self.subTest(metric=metric_class.metric_name):
         dependencies: dict[str, object] = {}
         if metric_class.requires_judge_client:

@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any, cast
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 from syllo_eval.evaluation.metric_planner import MetricPlanner
@@ -565,6 +565,43 @@ class TestSampleExecutorTimeout(unittest.IsolatedAsyncioTestCase):
     self.assertTrue(result.succeeded)
     self.assertEqual(result.evaluation_run_sample.status, EvaluationSampleStatus.COMPLETED)
     self.assertEqual(result.evaluation_run_sample.trace_id, 'trace-repeat')
+
+  async def test_compare_scores_the_comparison_of_several_traces_without_a_trace_of_its_own(self) -> None:
+    sample_id = uuid4()
+    evaluation_run_id = uuid4()
+    run_sample = EvaluationRunSample(
+      id=uuid4(), evaluation_run_id=evaluation_run_id, sample_id=sample_id, status=EvaluationSampleStatus.RUNNING
+    )
+    completed_run_sample = run_sample.model_copy(update={'status': EvaluationSampleStatus.COMPLETED})
+    planner = MagicMock()
+    planner.iter_comparison_plan_items.return_value = _NoOpMetricPlanner()._empty()
+    plan_executor = MagicMock(execute=AsyncMock(return_value=[]))
+    executor = SampleExecutor(
+      db_manager=cast(Any, object()),
+      agent_call_dispatcher=None,
+      trace_processor=None,
+      metric_planner=cast(MetricPlanner, planner),
+      plan_executor=cast(PlanExecutor, plan_executor),
+    )
+
+    with (
+      patch.object(executor, '_create_evaluation_run_sample', AsyncMock(return_value=run_sample)) as create,
+      patch.object(executor, '_update_evaluation_run_sample', AsyncMock(return_value=completed_run_sample)),
+    ):
+      result = await executor.compare(
+        evaluation_run_id=evaluation_run_id, sample_id=sample_id, trace_ids=('trace-a', 'trace-b')
+      )
+      with self.assertRaises(ValueError):
+        await executor.compare(evaluation_run_id, sample_id, ('trace-a', 'trace-b'), compute_timeout_seconds=0)
+
+    create.assert_awaited_once_with(evaluation_run_id=evaluation_run_id, sample_id=sample_id)
+    planner.iter_comparison_plan_items.assert_called_once_with(trace_ids=('trace-a', 'trace-b'), sample_id=sample_id)
+    planner.iter_plan_items.assert_not_called()
+    plan_executor.execute.assert_awaited_once_with(
+      plan_items=planner.iter_comparison_plan_items.return_value, evaluation_run_sample_id=run_sample.id
+    )
+    self.assertTrue(result.succeeded)
+    self.assertIsNone(result.evaluation_run_sample.trace_id)
 
 
 class TestSampleExecutorLifecyclePersistence(unittest.IsolatedAsyncioTestCase):

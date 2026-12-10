@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
@@ -60,6 +60,7 @@ class EvaluationOrchestrator:
     sample_trace_timeout_seconds: float | None = None,
     sample_compute_timeout_seconds: float | None = None,
     imported_trace_ids: Mapping[UUID, str] | None = None,
+    compared_trace_ids: Mapping[UUID, Sequence[str]] | None = None,
   ) -> None:
     if max_concurrent_samples < 1:
       raise ValueError(f'max_concurrent_samples must be >= 1, got {max_concurrent_samples}')
@@ -74,6 +75,8 @@ class EvaluationOrchestrator:
     self._sample_trace_timeout_seconds = sample_trace_timeout_seconds
     self._sample_compute_timeout_seconds = sample_compute_timeout_seconds
     self._imported_trace_ids = imported_trace_ids
+    # The traces that several runs stored for each sample: a consistency evaluation compares them.
+    self._compared_trace_ids = compared_trace_ids
 
   async def run(self, config: EvaluationConfig) -> EvaluationRun:
     evaluation_run = await self.create_run(config)
@@ -111,7 +114,9 @@ class EvaluationOrchestrator:
           return current_run
 
         planned_sample_ids = await self._fetch_planned_sample_ids(current_run.id)
-        fresh = current_run.source_run_id is None and self._imported_trace_ids is None
+        fresh = (
+          current_run.source_run_id is None and self._imported_trace_ids is None and self._compared_trace_ids is None
+        )
         if (
           not planned_sample_ids
           and current_run.source_run_id is None
@@ -136,6 +141,12 @@ class EvaluationOrchestrator:
         if fresh:
           agent = await self._fetch_agent(current_run.agent_id)
           outcomes = await self._execute_samples(current_run.id, agent, samples)
+        elif self._compared_trace_ids is not None:
+          # A sample with fewer than two traces is still planned, so that its skipped computations keep coverage.
+          comparison_items = [
+            (sample_id, tuple(self._compared_trace_ids.get(sample_id, ()))) for sample_id in planned_sample_ids
+          ]
+          outcomes = await self._execute_comparisons(current_run.id, comparison_items)
         else:
           if current_run.source_run_id is None:
             traces_by_sample_id = dict(self._imported_trace_ids or {})
@@ -235,37 +246,45 @@ class EvaluationOrchestrator:
     agent: Agent,
     samples: list[Sample],
   ) -> list[SampleExecutionResult]:
-    """Run scheduled samples through a fixed-size worker pool over a shared iterator."""
-    if not samples:
-      return []
-
-    outcomes: list[SampleExecutionResult] = []
-    samples_iter = iter(samples)
-
-    async def _worker() -> None:
-      for sample in samples_iter:
-        outcomes.append(await self._execute_one_sample(evaluation_run_id, agent, sample))
-
-    worker_count = min(self._max_concurrent_samples, len(samples))
-    await asyncio.gather(*(_worker() for _ in range(worker_count)))
-    return outcomes
+    return await self._execute_in_pool(
+      samples, lambda sample: self._execute_one_sample(evaluation_run_id, agent, sample)
+    )
 
   async def _execute_recomputations(
     self,
     evaluation_run_id: UUID,
     recompute_items: list[tuple[UUID, str]],
   ) -> list[SampleExecutionResult]:
-    if not recompute_items:
+    return await self._execute_in_pool(
+      recompute_items, lambda item: self._execute_one_recompute(evaluation_run_id, *item)
+    )
+
+  async def _execute_comparisons(
+    self,
+    evaluation_run_id: UUID,
+    comparison_items: list[tuple[UUID, tuple[str, ...]]],
+  ) -> list[SampleExecutionResult]:
+    return await self._execute_in_pool(
+      comparison_items, lambda item: self._execute_one_comparison(evaluation_run_id, *item)
+    )
+
+  async def _execute_in_pool[Item](
+    self,
+    items: Sequence[Item],
+    execute_one: Callable[[Item], Awaitable[SampleExecutionResult]],
+  ) -> list[SampleExecutionResult]:
+    """Run scheduled work through a fixed-size worker pool over a shared iterator."""
+    if not items:
       return []
 
     outcomes: list[SampleExecutionResult] = []
-    items_iter = iter(recompute_items)
+    items_iter = iter(items)
 
     async def _worker() -> None:
-      for sample_id, trace_id in items_iter:
-        outcomes.append(await self._execute_one_recompute(evaluation_run_id, sample_id, trace_id))
+      for item in items_iter:
+        outcomes.append(await execute_one(item))
 
-    worker_count = min(self._max_concurrent_samples, len(recompute_items))
+    worker_count = min(self._max_concurrent_samples, len(items))
     await asyncio.gather(*(_worker() for _ in range(worker_count)))
     return outcomes
 
@@ -288,6 +307,29 @@ class EvaluationOrchestrator:
           'Sample recomputation crashed sample_id=%s trace_id=%s: %s',
           sample_id,
           trace_id,
+          exc,
+        )
+        return self._build_unpersisted_crashed_result_for_sample_id(evaluation_run_id, sample_id, exc)
+
+  async def _execute_one_comparison(
+    self,
+    evaluation_run_id: UUID,
+    sample_id: UUID,
+    trace_ids: tuple[str, ...],
+  ) -> SampleExecutionResult:
+    with bind_sample_id(sample_id):
+      try:
+        return await self._sample_executor.compare(
+          evaluation_run_id=evaluation_run_id,
+          sample_id=sample_id,
+          trace_ids=trace_ids,
+          compute_timeout_seconds=self._sample_compute_timeout_seconds,
+        )
+      except Exception as exc:
+        logger.error(
+          'Sample comparison crashed sample_id=%s trace_ids=%s: %s',
+          sample_id,
+          ','.join(trace_ids),
           exc,
         )
         return self._build_unpersisted_crashed_result_for_sample_id(evaluation_run_id, sample_id, exc)

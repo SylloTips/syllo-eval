@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import MagicMock
 from uuid import uuid4
 
-from syllo_eval.evaluation.metrics.available import build_available_metrics
+from syllo_eval.evaluation.metrics.available import BUILTIN_METRICS, CONSISTENCY_METRICS, build_available_metrics
 from syllo_eval.evaluation.metrics.implementations.plan.correctness_judge import PlanCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.prompts import render_prompt
 from syllo_eval.evaluation.metrics.test_support import span
@@ -65,16 +65,22 @@ class RenderPromptTest(unittest.TestCase):
     self.assertTrue(prompt.endswith('Step 1: operation=return_items\n  parameters: {"order_id": "#W2"}'))
 
   def test_rubric_addition_closes_every_judge_system_prompt_without_replacing_it(self) -> None:
-    plain = build_available_metrics(judge_client=MagicMock(), claim_extractor_client=MagicMock())
-    judges = [metric for metric in plain if metric.requires_judge_client]
-    stricter = build_available_metrics(
-      judge_client=MagicMock(),
-      claim_extractor_client=MagicMock(),
-      rubric_additions={metric.name: 'Cite a source.' for metric in judges},
-    )
-    stricter_by_name = {metric.name: metric for metric in stricter}
+    def build(rubric_additions: dict[str, str] | None = None) -> list:
+      return [
+        metric
+        for metric_classes in (BUILTIN_METRICS, CONSISTENCY_METRICS)
+        for metric in build_available_metrics(
+          judge_client=MagicMock(),
+          claim_extractor_client=MagicMock(),
+          rubric_additions=rubric_additions,
+          metric_classes=metric_classes,
+        )
+      ]
 
-    self.assertEqual(len(judges), 34)
+    judges = [metric for metric in build() if metric.requires_judge_client]
+    stricter_by_name = {metric.name: metric for metric in build({metric.name: 'Cite a source.' for metric in judges})}
+
+    self.assertEqual(len(judges), 35)
     builders = [(metric, 'build_system_prompt') for metric in judges]
     # The context check of conflict reporting precision has a system prompt of its own.
     builders += [
@@ -82,7 +88,7 @@ class RenderPromptTest(unittest.TestCase):
       for metric in judges
       if hasattr(metric, 'build_verification_system_prompt')
     ]
-    self.assertEqual(len(builders), 35)
+    self.assertEqual(len(builders), 36)
     for metric, builder in builders:
       prompt = getattr(metric, builder)()
       self.assertNotIn('Additional requirements', prompt)

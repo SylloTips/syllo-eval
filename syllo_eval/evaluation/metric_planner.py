@@ -3,7 +3,7 @@
 import logging
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -15,6 +15,8 @@ from syllo_eval.infrastructure.unit_of_work import UnitOfWork
 from syllo_eval.model import GroundTruth, MetricTargetingMode, Span
 
 logger = logging.getLogger(__name__)
+
+_TOO_FEW_TRACES_REASON = 'Fewer than two runs have a stored trace for this sample.'
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +94,7 @@ class SpanGroupTarget(MetricTarget):
 
 @dataclass(frozen=True, slots=True)
 class MissingTarget(MetricTarget):
-  """A metric target whose configured span type is absent from the trace."""
+  """A metric target without spans: its configured span type is absent, or a comparison has fewer than two traces."""
 
   target_mode: MetricTargetingMode
 
@@ -144,7 +146,7 @@ class MetricPlanItem:
 
 
 class MetricPlanner:
-  """Builds metric plan items for all applicable spans and span groups in a trace."""
+  """Builds metric plan items for all applicable spans and span groups in a trace, or in the traces it compares."""
 
   def __init__(self, metric_registry: MetricRegistry, db_manager: DatabaseManager):
     self.metric_registry = metric_registry
@@ -161,46 +163,79 @@ class MetricPlanner:
       spans = await uow.spans.list_by_trace(trace_id)
       ground_truths = await uow.ground_truths.list_by_sample(sample_id)
 
-      ground_truth_by_key = {gt.key: gt for gt in ground_truths}
-      warned_metrics: set[str] = set()
-      spans_by_span_type: dict[str, list[Span]] = defaultdict(list)
+    for item in self._plan_items(spans, ground_truths, sample_id):
+      yield item
 
-      for span in spans:
-        spans_by_span_type[span.span_type].append(span)
+  async def iter_comparison_plan_items(
+    self, trace_ids: Sequence[str], sample_id: UUID
+  ) -> AsyncIterator[MetricPlanItem]:
+    """
+    Yield metric plan items that compare the traces that several runs stored for one sample.
 
+    A target groups the matching spans of every trace, so the registered metrics must be ones that compare runs, such
+    as answer consistency. With fewer than two traces there is nothing to compare, and every item is skipped.
+    """
+    if len(trace_ids) < 2:
       for metric in self.metric_registry.list_registered():
-        normalized_metric_name = self._normalize_metric_name(metric.name)
-        metric_ground_truths = {
-          key: ground_truth_by_key[key] for key in metric.ground_truth_keys if key in ground_truth_by_key
-        }
-        ground_truth_skip_reason = metric.ground_truth_skip_reason(metric_ground_truths)
-
         for span_type in metric.target_span_types:
-          grouped_spans = [span for span in spans_by_span_type.get(span_type, []) if metric.matches_span(span)]
-          targets: tuple[MetricTarget, ...]
-          skip_reason = None
-          if not grouped_spans:
-            targets = (
-              MissingTarget(
-                target_span_type=span_type,
-                target_mode=metric.targeting_mode,
-              ),
-            )
-            skip_reason = f'No spans found for target span type "{span_type}".'
-          else:
-            targets = self._build_targets(metric, span_type, grouped_spans)
-            skip_reason = ground_truth_skip_reason
-            if skip_reason is not None and normalized_metric_name not in warned_metrics:
-              logger.warning('Skipping metric=%s for sample_id=%s: %s', metric.name, sample_id, skip_reason)
-              warned_metrics.add(normalized_metric_name)
+          yield MetricPlanItem(
+            metric=metric,
+            target=MissingTarget(target_span_type=span_type, target_mode=metric.targeting_mode),
+            ground_truths={},
+            skip_reason=_TOO_FEW_TRACES_REASON,
+          )
+      return
 
-          for target in targets:
-            yield MetricPlanItem(
-              metric=metric,
-              target=target,
-              ground_truths=metric_ground_truths,
-              skip_reason=skip_reason or self._input_skip_reason(metric, target),
-            )
+    async with UnitOfWork(self.db_manager) as uow:
+      spans = [span for trace_id in trace_ids for span in await uow.spans.list_by_trace(trace_id)]
+      ground_truths = await uow.ground_truths.list_by_sample(sample_id)
+
+    for item in self._plan_items(spans, ground_truths, sample_id):
+      yield item
+
+  def _plan_items(
+    self, spans: Sequence[Span], ground_truths: Sequence[GroundTruth], sample_id: UUID
+  ) -> Iterator[MetricPlanItem]:
+    ground_truth_by_key = {gt.key: gt for gt in ground_truths}
+    warned_metrics: set[str] = set()
+    spans_by_span_type: dict[str, list[Span]] = defaultdict(list)
+
+    for span in spans:
+      spans_by_span_type[span.span_type].append(span)
+
+    for metric in self.metric_registry.list_registered():
+      normalized_metric_name = self._normalize_metric_name(metric.name)
+      metric_ground_truths = {
+        key: ground_truth_by_key[key] for key in metric.ground_truth_keys if key in ground_truth_by_key
+      }
+      ground_truth_skip_reason = metric.ground_truth_skip_reason(metric_ground_truths)
+
+      for span_type in metric.target_span_types:
+        grouped_spans = [span for span in spans_by_span_type.get(span_type, []) if metric.matches_span(span)]
+        targets: tuple[MetricTarget, ...]
+        skip_reason = None
+        if not grouped_spans:
+          targets = (
+            MissingTarget(
+              target_span_type=span_type,
+              target_mode=metric.targeting_mode,
+            ),
+          )
+          skip_reason = f'No spans found for target span type "{span_type}".'
+        else:
+          targets = self._build_targets(metric, span_type, grouped_spans)
+          skip_reason = ground_truth_skip_reason
+          if skip_reason is not None and normalized_metric_name not in warned_metrics:
+            logger.warning('Skipping metric=%s for sample_id=%s: %s', metric.name, sample_id, skip_reason)
+            warned_metrics.add(normalized_metric_name)
+
+        for target in targets:
+          yield MetricPlanItem(
+            metric=metric,
+            target=target,
+            ground_truths=metric_ground_truths,
+            skip_reason=skip_reason or self._input_skip_reason(metric, target),
+          )
 
   @staticmethod
   def _build_targets(metric: EvaluationMetric, span_type: str, grouped_spans: list[Span]) -> tuple[MetricTarget, ...]:
