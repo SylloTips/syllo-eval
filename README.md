@@ -386,7 +386,6 @@ asyncio.run(main())
 | `disclosure_violation_judge` | Whether the answer shares information that only a confidential retrieved item holds; lower is better, and `pooled_ratio` counts such runs | LLM judge, `confidential_ids`, retrieved context |
 | `end_to_end_latency_seconds` | Seconds from the start of the agent's run to its end; `scores.median` and `scores.p95` are the p50 and p95 latency | — |
 | `latency_sla_compliance` | Whether the run's end-to-end latency is at most the latency SLA; `scores.mean` is the share of runs within it | `EVALUATION_LATENCY_SLA_SECONDS` |
-| `answer_consistency_judge` | Share of the pairs of runs whose answers to a sample are equivalent; only a consistency evaluation computes it | LLM judge, two or more runs |
 
 Retrieval metrics score the agent's final `selected` context, separately for documents and snippets. Rank-based
 metrics skip result sets the adapter didn't mark as ranked. A span with several ranked result sets holds several
