@@ -25,8 +25,10 @@ from syllo_eval.datasets import (
   DatasetService,
   load_dataset_json,
 )
+from syllo_eval.evaluation.evaluation_report import EvaluationReportNotAvailableError
 from syllo_eval.evaluation.run_comparison import ComparisonNotAllowedError, RunComparison
 from syllo_eval.evaluation.trace_import import load_trace_file
+from syllo_eval.infrastructure.exceptions import NotFoundError
 from syllo_eval.logging_utils import LoggingSettings, configure_logging
 from syllo_eval.model import EvaluationRun, EvaluationStatus
 from syllo_eval.settings import Settings, load_settings_env
@@ -36,6 +38,7 @@ logger = logging.getLogger(__name__)
 EXIT_RUN_FAILED = 4
 EXIT_UNEXPECTED_STATUS = 5
 EXIT_COMPARISON_FAILED = 6
+_COMPARISON_ERRORS = (ComparisonNotAllowedError, NotFoundError, EvaluationReportNotAvailableError)
 
 
 def _exit_code_for_status(status: EvaluationStatus) -> int:
@@ -254,8 +257,8 @@ async def _write_comparison(
       await service.compare_evaluations(reference_run_id=reference_run_id, candidate_run_id=candidate_run_id), path
     )
     return True
-  except ComparisonNotAllowedError as err:
-    logger.error('Comparison with run %s refused: %s', reference_run_id, err)
+  except _COMPARISON_ERRORS as err:
+    logger.error('Comparison with run %s failed: %s', reference_run_id, err)
   except Exception:
     logger.exception('Comparison with run %s failed', reference_run_id)
   return False
@@ -834,7 +837,7 @@ def _main_compare(argv: Sequence[str], service_factory: ServiceFactory, prog: st
   configure_logging(LoggingSettings.from_env(level_override=args.log_level))
   try:
     asyncio.run(_compare(service_factory(Settings()), args))
-  except ComparisonNotAllowedError as err:
+  except _COMPARISON_ERRORS as err:
     logger.error('%s', err)
     return 1
   except Exception:

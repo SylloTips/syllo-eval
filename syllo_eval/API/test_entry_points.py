@@ -155,11 +155,12 @@ class ServiceFactoryTest(unittest.TestCase):
         patch.dict('os.environ', {}, clear=True),
         patch('syllo_eval.API.cli.load_settings_env'),
         patch('sys.stdout', new=io.StringIO()) as stdout,
-        self.assertLogs('syllo_eval.API.cli', level='ERROR'),
+        self.assertLogs('syllo_eval.API.cli', level='ERROR') as logs,
       ):
         exit_code = main(argv, service_factory=MagicMock(return_value=service))
 
     self.assertEqual(exit_code, EXIT_COMPARISON_FAILED)
+    self.assertIsNone(logs.records[0].exc_info)
     self.assertEqual(json.loads(stdout.getvalue())['evaluation_run_id'], str(run.id))
 
   def test_app_builds_the_runtime_with_the_injected_factory(self):
