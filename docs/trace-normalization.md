@@ -67,6 +67,9 @@ EvaluationService(
   successful run leaves out a run unless every call reports a cost, in one currency.
 - The `agent_root` span's start and end times are the run's end-to-end latency, which the latency metrics score. Record
   when the agent's run starts and ends, not when the trace is exported.
+- Answer consistency compares the `Answer.text` of the `agent_root` span of each run's trace for a sample. A trace
+  without an answer is left out, while an empty answer is compared; a trace with several answered `agent_root` spans
+  makes the sample skipped. The question comes from the first trace whose `request` is set.
 
 ## Request-ID lookup
 

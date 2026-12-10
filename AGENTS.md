@@ -36,7 +36,7 @@ After each file edit, run the formatter and mypy commands above. Run focused tes
 ## Architecture and extension boundaries
 
 Fresh evaluation: **persist run plan → call agent → fetch/normalize/persist trace → plan metrics → compute/persist results**.
-Repeat evaluation reuses stored traces and runs only metric planning and computation; it must not require agent credentials or construct callers/trace integrations. Import evaluation normalizes exported traces with an adapter selected by name, binds each to exactly one sample by prompt, persists them, then scores them like a repeat.
+Repeat evaluation reuses stored traces and runs only metric planning and computation; it must not require agent credentials or construct callers/trace integrations. Import evaluation normalizes exported traces with an adapter selected by name, binds each to exactly one sample by prompt, persists them, then scores them like a repeat. Consistency evaluation compares, per sample, the traces that several ended runs of one agent version stored themselves (a repeat stores none), and plans only the metrics that compare runs.
 
 - **Public boundary:** `EvaluationService` serves library, CLI, and HTTP consumers. The package is `syllo_eval`, distributed as `syllo-eval`; the CLI entry point is `syllo_eval.API.cli.main`. Downstream packages inject callers, trace clients, adapters, metrics, and a judge-client factory, and pass a `service_factory` to `create_app()` and `main()`.
 - **Agent independence:** callers execute agents, source clients fetch records, adapters produce canonical traces, and metrics consume canonical observations. Agent-specific interpretation belongs in downstream adapters or custom metrics. The engine registers no caller by default.

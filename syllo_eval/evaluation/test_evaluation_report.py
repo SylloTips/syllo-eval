@@ -710,6 +710,81 @@ if __name__ == '__main__':
   unittest.main()
 
 
+class ConsistencyReportTest(unittest.TestCase):
+  def test_a_consistency_run_reports_answer_consistency_with_judge_usage_only(self) -> None:
+    run = EvaluationRun(
+      id=uuid4(),
+      agent_id=uuid4(),
+      dataset_id=uuid4(),
+      status=EvaluationStatus.COMPLETED,
+      start_time=_AT,
+      end_time=_AT,
+      config={'compared_run_ids': [str(uuid4()), str(uuid4()), str(uuid4())]},
+    )
+    too_few = 'Fewer than two runs have a stored trace for this sample.'
+    # Three runs answer two samples (three pairs each), two runs the third (one pair) and a single run the last.
+    results: list[tuple[float | None, int, int]] = [(1.0, 3, 3), (1 / 3, 1, 3), (0.0, 0, 1), (None, 0, 0)]
+    samples: list[EvaluationRunSample] = []
+    computations: list[MetricComputation] = []
+    for score, equivalent, pairs in results:
+      sample = EvaluationRunSample(
+        id=uuid4(), evaluation_run_id=run.id, sample_id=uuid4(), status=EvaluationSampleStatus.COMPLETED
+      )
+      samples.append(sample)
+      computations.append(
+        MetricComputation(
+          id=uuid4(),
+          evaluation_run_sample_id=sample.id,
+          metric='answer_consistency_judge',
+          targeting_mode=MetricTargetingMode.GROUP,
+          target_span_type='agent_root',
+          span_ids=[f'root-{index}' for index in range(3 if pairs == 3 else 2)] if pairs else [],
+          score=score,
+          status=MetricComputationStatus.SKIPPED if score is None else MetricComputationStatus.COMPLETED,
+          reasoning=too_few if score is None else f'Equivalent answer pairs: {equivalent} of {pairs}.',
+          metadata=None
+          if score is None
+          else {
+            'score_ratio': {'numerator': equivalent, 'denominator': pairs},
+            'judge_calls': pairs,
+            'judge_usage': {'input_tokens': 100 * pairs, 'output_tokens': 10 * pairs},
+          },
+        )
+      )
+
+    report = _compose_report(
+      run=run,
+      agent=Agent(id=run.agent_id, name='demo-agent', version_tag='v-test'),
+      dataset=Dataset(id=run.dataset_id, name='dataset'),
+      total_samples=len(samples),
+      run_samples=samples,
+      computations=computations,
+      metrics=[Metric(name='answer_consistency_judge', description=None)],
+      generated_at=_AT,
+      planned_sample_count=len(samples),
+      selected_metrics=['answer_consistency_judge'],
+    )
+
+    metric = report.metrics[0]
+    # AC is the mean of the per-sample scores; the pooled ratio weighs each sample by its number of pairs.
+    self.assertAlmostEqual(metric.scores.mean or 0, (1 + 1 / 3 + 0) / 3)
+    self.assertEqual(
+      metric.pooled_ratio.model_dump() if metric.pooled_ratio else None,
+      {'numerator': 4, 'denominator': 7, 'value': 4 / 7},
+    )
+    self.assertEqual((metric.coverage.completed, metric.coverage.skipped), (3, 1))
+    self.assertEqual(metric.coverage.skipped_reasons, {too_few: 1})
+    self.assertEqual(metric.coverage.coverage_rate, 0.75)
+    usage = report.summary.token_usage
+    self.assertEqual((usage.agent.sources_total, usage.agent.input_tokens, usage.agent.cost), (0, None, None))
+    self.assertEqual((usage.judge.calls, usage.judge.input_tokens, usage.judge.output_tokens), (7, 700, 70))
+    cost = report.summary.cost_per_successful_run
+    assert cost is not None
+    self.assertEqual((cost.runs, cost.value), (0, None))
+    self.assertEqual(report.run.config, run.config)
+    self.assertEqual([sample.trace_id for sample in report.samples], [None] * 4)
+
+
 class EvaluationReportSnapshotTest(unittest.IsolatedAsyncioTestCase):
   async def test_report_loads_plan_for_subset_and_metrics_with_no_computations(self):
     run = EvaluationRun(

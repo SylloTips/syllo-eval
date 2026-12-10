@@ -1,4 +1,5 @@
 import io
+import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -80,6 +81,63 @@ class ServiceFactoryTest(unittest.TestCase):
     )
     self.assertEqual(kwargs['rubric_additions'], {'answer_correctness_judge': 'Cite a source.'})
     service.close.assert_awaited_once()
+
+  def test_cli_consistency_compares_the_given_runs_and_prints_the_compared_runs(self):
+    first_run_id, second_run_id = uuid4(), uuid4()
+    compared = [str(first_run_id), str(second_run_id)]
+    for status, expected_exit_code in [(EvaluationStatus.COMPLETED, 0), (EvaluationStatus.FAILED, 4)]:
+      run = MagicMock(
+        id=uuid4(),
+        status=status,
+        dataset_id=uuid4(),
+        config={'compared_run_ids': compared},
+        start_time=datetime.now(timezone.utc),
+        end_time=None,
+      )
+      service = MagicMock(initialize=AsyncMock(), close=AsyncMock(), get_evaluation_report=AsyncMock())
+      service.evaluate_consistency = AsyncMock(return_value=MagicMock(execute=AsyncMock(return_value=run)))
+      with tempfile.TemporaryDirectory() as directory:
+        additions_path = Path(directory) / 'additions.json'
+        additions_path.write_text('{"answer_consistency_judge": "Ignore the order of listed items."}')
+        argv = ['consistency', str(second_run_id), str(first_run_id), '--max-concurrent-tasks', '3']
+        argv += ['--sample-compute-timeout-seconds', '60', '--rubric-additions', str(additions_path)]
+        argv += ['--metadata', '{"arm": "main"}']
+        with (
+          self.subTest(status=status),
+          patch.dict('os.environ', {}, clear=True),
+          patch('syllo_eval.API.cli.load_settings_env'),
+          patch('sys.stdout', new_callable=io.StringIO) as stdout,
+        ):
+          exit_code = main(argv, service_factory=MagicMock(return_value=service))
+
+          self.assertEqual(exit_code, expected_exit_code)
+          service.evaluate_consistency.assert_awaited_once_with(
+            run_ids=[second_run_id, first_run_id],
+            max_concurrent_tasks=3,
+            sample_compute_timeout=60.0,
+            rubric_additions={'answer_consistency_judge': 'Ignore the order of listed items.'},
+            metadata={'arm': 'main'},
+          )
+          output = json.loads(stdout.getvalue())
+          self.assertEqual(
+            (output['evaluation_run_id'], output['compared_run_ids'], output['status']),
+            (str(run.id), compared, status.value),
+          )
+          service.get_evaluation_report.assert_not_awaited()
+          service.close.assert_awaited_once()
+
+  def test_cli_consistency_rejects_a_single_run_before_building_the_service(self):
+    factory = MagicMock()
+    with (
+      patch('syllo_eval.API.cli.load_settings_env'),
+      patch('sys.stderr', new_callable=io.StringIO) as stderr,
+      self.assertRaises(SystemExit) as raised,
+    ):
+      main(['consistency', str(uuid4())], service_factory=factory)
+
+    self.assertEqual(raised.exception.code, 2)
+    self.assertIn('Select at least two runs to compare.', stderr.getvalue())
+    factory.assert_not_called()
 
   def test_app_builds_the_runtime_with_the_injected_factory(self):
     service = MagicMock(

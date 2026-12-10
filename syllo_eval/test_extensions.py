@@ -924,6 +924,64 @@ class TestExtensionPoints(unittest.IsolatedAsyncioTestCase):
     )
     self.assertEqual((await metric.compute(root, {})).metadata['latency_sla_seconds'], 2.5)
 
+  async def test_a_consistency_execution_registers_only_answer_consistency_and_reads_stored_traces(self) -> None:
+    judge = MagicMock(provider='openai', models=('judge-model',), aclose=AsyncMock())
+    service = EvaluationService(
+      settings=Settings(llm_judge=LlmJudgeSettings(provider='openai')),
+      db_manager=cast(DatabaseManager, object()),
+      judge_client_factory=lambda _: judge,
+    )
+    compared = {uuid4(): ['trace-1', 'trace-2']}
+    compared_run_ids = [uuid4(), uuid4()]
+
+    async def build(**kwargs: Any) -> Any:
+      return await service._build_execution_from_plan(
+        agent_id=uuid4(),
+        dataset_id=uuid4(),
+        planned_sample_ids=list(compared),
+        max_concurrent_samples=None,
+        max_concurrent_tasks=None,
+        sample_trace_timeout=None,
+        sample_compute_timeout=None,
+        **kwargs,
+      )
+
+    with (
+      patch('syllo_eval.service.MetricRegistry.sync_with_persistence', new_callable=AsyncMock),
+      patch('syllo_eval.service.MetricPlanner') as planner_factory,
+      patch('syllo_eval.service.TraceProcessor') as trace_processor_factory,
+      patch('syllo_eval.service.SampleExecutor') as sample_executor_factory,
+      patch('syllo_eval.service.EvaluationOrchestrator') as orchestrator_factory,
+    ):
+      execution = await build(
+        selected_metric_names=['answer_consistency_judge'],
+        compared_trace_ids=compared,
+        compared_run_ids=compared_run_ids,
+        rubric_additions={'answer_consistency_judge': 'Units must match.'},
+      )
+      await execution.close()
+      registry = cast(Any, planner_factory.call_args).kwargs['metric_registry']
+      sample_executor_kwargs = cast(Any, sample_executor_factory.call_args).kwargs
+      orchestrator_kwargs = cast(Any, orchestrator_factory.call_args).kwargs
+      run_execution = await build(selected_metric_names=['answer_correctness_judge'])
+      await run_execution.close()
+
+    self.assertEqual([metric.name for metric in registry.list_registered()], ['answer_consistency_judge'])
+    self.assertTrue(registry.get('answer_consistency_judge').build_system_prompt().endswith('Units must match.'))
+    self.assertIsNone(sample_executor_kwargs['trace_processor'])
+    self.assertIsNone(sample_executor_kwargs['agent_call_dispatcher'])
+    self.assertEqual(trace_processor_factory.call_count, 1)
+    self.assertIs(orchestrator_kwargs['compared_trace_ids'], compared)
+    self.assertIsNone(orchestrator_kwargs['sample_trace_timeout_seconds'])
+    snapshot = cast(dict[str, object], execution.config.config)
+    self.assertEqual(snapshot['compared_run_ids'], [str(run_id) for run_id in compared_run_ids])
+    self.assertEqual(snapshot['prompt_versions'], {'answer_consistency_judge': 'v1'})
+    self.assertEqual(snapshot['rubric_additions'], {'answer_consistency_judge': 'Units must match.'})
+    self.assertEqual(snapshot['llm_judge_provider'], 'openai')
+    self.assertEqual(execution.config.selected_metric_names, ['answer_consistency_judge'])
+    self.assertIsNone(cast(dict[str, object], run_execution.config.config)['compared_run_ids'])
+    self.assertEqual(judge.aclose.await_count, 2)
+
   async def test_judge_closes_when_later_provider_construction_fails(self) -> None:
     judge = MagicMock(aclose=AsyncMock())
     service = EvaluationService(

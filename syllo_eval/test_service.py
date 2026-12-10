@@ -1,14 +1,16 @@
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from syllo_eval.service import (
+  ConsistencyNotAllowedError,
   EvaluationService,
   MetricSelectionError,
   RepeatNotAllowedError,
+  RunSelectionError,
   SampleSelectionError,
   available_metric_names,
   resolve_selected_metric_names,
@@ -29,6 +31,7 @@ from syllo_eval.infrastructure.database import DatabaseManager
 from syllo_eval.infrastructure.exceptions import NotFoundError
 from syllo_eval.model import EvaluationRun, EvaluationRunSample, EvaluationSampleStatus, EvaluationStatus
 from syllo_eval.model import Agent
+from syllo_eval.settings import LlmJudgeSettings, Settings
 
 
 _JUDGE_METRIC_NAMES = [
@@ -537,6 +540,182 @@ class TestEvaluationService(unittest.IsolatedAsyncioTestCase):
     await_args = build_execution.await_args
     assert await_args is not None
     self.assertEqual(await_args.kwargs['planned_sample_ids'], [first.sample_id, third.sample_id])
+
+
+class _RunsUnitOfWork:
+  """Serves several stored runs, with their run samples and saved sample plans."""
+
+  def __init__(
+    self,
+    runs: list[EvaluationRun],
+    run_samples: dict[Any, list[EvaluationRunSample]],
+    planned_sample_ids: dict[Any, list[Any]],
+    agent: Agent,
+  ) -> None:
+    runs_by_id = {run.id: run for run in runs}
+    self.evaluation_runs = SimpleNamespace(get_by_id=AsyncMock(side_effect=runs_by_id.get))
+    self.evaluation_run_samples = SimpleNamespace(
+      list_by_evaluation_run=AsyncMock(side_effect=lambda run_id: run_samples.get(run_id, []))
+    )
+    self.evaluation_run_plan_samples = SimpleNamespace(
+      list_sample_ids=AsyncMock(side_effect=lambda run_id: planned_sample_ids.get(run_id, []))
+    )
+    self.agents = SimpleNamespace(get_by_id_or_raise=AsyncMock(return_value=agent))
+
+  async def __aenter__(self) -> '_RunsUnitOfWork':
+    return self
+
+  async def __aexit__(self, *exc_info: object) -> None:
+    return None
+
+
+def _stored_run(start: datetime, *, agent_id=None, dataset_id=None, status=EvaluationStatus.COMPLETED) -> EvaluationRun:
+  return EvaluationRun(
+    id=uuid4(),
+    agent_id=agent_id or uuid4(),
+    dataset_id=dataset_id or uuid4(),
+    status=status,
+    start_time=start,
+    end_time=start if status != EvaluationStatus.RUNNING else None,
+  )
+
+
+def _run_sample(run: EvaluationRun, sample_id, trace_id: str | None) -> EvaluationRunSample:
+  return EvaluationRunSample(
+    id=uuid4(),
+    evaluation_run_id=run.id,
+    sample_id=sample_id,
+    trace_id=trace_id,
+    status=EvaluationSampleStatus.COMPLETED if trace_id else EvaluationSampleStatus.FAILED,
+  )
+
+
+class TestConsistencyEvaluation(unittest.IsolatedAsyncioTestCase):
+  def setUp(self) -> None:
+    start = datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc)
+    self.agent = Agent(id=uuid4(), name='demo-agent', version_tag='v1')
+    dataset_id = uuid4()
+    self.first, self.second, self.third = (
+      _stored_run(start + timedelta(hours=hours), agent_id=self.agent.id, dataset_id=dataset_id) for hours in range(3)
+    )
+    self.s1, self.s2, self.s3, self.s4 = uuid4(), uuid4(), uuid4(), uuid4()
+    self.run_samples = {
+      self.first.id: [_run_sample(self.first, self.s1, 'trace-1a'), _run_sample(self.first, self.s2, 'trace-1b')],
+      self.second.id: [_run_sample(self.second, self.s1, 'trace-2a'), _run_sample(self.second, self.s2, None)],
+      self.third.id: [_run_sample(self.third, self.s1, 'trace-3a'), _run_sample(self.third, self.s3, 'trace-3c')],
+    }
+    # The first run planned a sample that it never processed, and a run sample is planned even without a saved plan.
+    self.planned = {self.first.id: [self.s1, self.s2, self.s4], self.second.id: [self.s1, self.s2]}
+    self.service = EvaluationService(
+      settings=Settings(llm_judge=LlmJudgeSettings(provider='openai')), db_manager=cast(DatabaseManager, object())
+    )
+
+  def _unit_of_work(self, runs: list[EvaluationRun] | None = None) -> _RunsUnitOfWork:
+    return _RunsUnitOfWork(runs or [self.first, self.second, self.third], self.run_samples, self.planned, self.agent)
+
+  async def test_every_planned_sample_is_compared_over_the_traces_of_the_runs_in_run_order(self) -> None:
+    consistency_run = _stored_run(datetime.now(timezone.utc), agent_id=self.agent.id, dataset_id=self.first.dataset_id)
+    execution = _PreparedExecutionStub(consistency_run)
+
+    with (
+      patch('syllo_eval.service.UnitOfWork', side_effect=lambda *_: self._unit_of_work()),
+      patch.object(self.service, '_build_execution_from_plan', AsyncMock(return_value=execution)) as build_execution,
+    ):
+      handle = await self.service.evaluate_consistency(
+        run_ids=[self.third.id, self.first.id, self.second.id],
+        rubric_additions={' ANSWER_CONSISTENCY_JUDGE ': ' Units must match. '},
+        metadata={'experiment': 'noise'},
+      )
+
+    self.assertEqual((handle.run, handle.agent_name, handle.agent_version_tag), (consistency_run, 'demo-agent', 'v1'))
+    execution.create_run.assert_awaited_once_with()
+    await_args = build_execution.await_args
+    assert await_args is not None
+    self.assertEqual(
+      await_args.kwargs,
+      {
+        'agent_id': self.agent.id,
+        'dataset_id': self.first.dataset_id,
+        'selected_metric_names': ['answer_consistency_judge'],
+        'planned_sample_ids': [self.s1, self.s2, self.s4, self.s3],
+        'max_concurrent_samples': None,
+        'max_concurrent_tasks': None,
+        'sample_trace_timeout': None,
+        'sample_compute_timeout': None,
+        'compared_trace_ids': {
+          self.s1: ['trace-1a', 'trace-2a', 'trace-3a'],
+          self.s2: ['trace-1b'],
+          self.s3: ['trace-3c'],
+        },
+        'compared_run_ids': [self.first.id, self.second.id, self.third.id],
+        'rubric_additions': {'answer_consistency_judge': 'Units must match.'},
+        'metadata': {'experiment': 'noise'},
+      },
+    )
+
+  async def test_runs_that_cannot_be_compared_are_rejected_before_planning(self) -> None:
+    other_version = _stored_run(self.third.start_time, dataset_id=self.first.dataset_id)
+    other_dataset = _stored_run(self.third.start_time, agent_id=self.agent.id)
+    running = _stored_run(self.third.start_time, agent_id=self.agent.id, dataset_id=self.first.dataset_id)
+    running.status = EvaluationStatus.RUNNING
+    failed_everywhere = _stored_run(self.third.start_time, agent_id=self.agent.id, dataset_id=self.first.dataset_id)
+    repeat = _stored_run(self.third.start_time, agent_id=self.agent.id, dataset_id=self.first.dataset_id)
+    self.run_samples[failed_everywhere.id] = [_run_sample(failed_everywhere, self.s1, None)]
+    self.run_samples[repeat.id] = [_run_sample(repeat, self.s1, 'trace-1a')]
+    runs = [self.first, self.second, other_version, other_dataset, running, failed_everywhere, repeat]
+    cases = [
+      ([self.first.id, self.first.id], RunSelectionError, 'Run ids must be distinct.'),
+      ([self.first.id], RunSelectionError, 'Select at least two runs to compare.'),
+      ([self.first.id, uuid4()], NotFoundError, 'not found'),
+      ([self.first.id, running.id], ConsistencyNotAllowedError, f'Run {running.id} is still running.'),
+      ([self.first.id, other_version.id], RunSelectionError, 'different agent versions'),
+      ([self.first.id, other_dataset.id], RunSelectionError, 'different datasets'),
+      (
+        [self.first.id, failed_everywhere.id],
+        ConsistencyNotAllowedError,
+        f'Run {failed_everywhere.id} has no stored traces to compare.',
+      ),
+      ([self.first.id, repeat.id], RunSelectionError, f'Runs {self.first.id} and {repeat.id} share trace trace-1a'),
+    ]
+
+    with (
+      patch('syllo_eval.service.UnitOfWork', side_effect=lambda *_: self._unit_of_work(runs)),
+      patch.object(self.service, '_build_execution_from_plan', AsyncMock()) as build_execution,
+    ):
+      for run_ids, error, message in cases:
+        with self.subTest(message=message), self.assertRaisesRegex(error, message):
+          await self.service.evaluate_consistency(run_ids=run_ids)
+
+    build_execution.assert_not_awaited()
+
+  async def test_answer_consistency_needs_the_builtin_metrics_a_judge_and_valid_rubric_additions(self) -> None:
+    without_judge = EvaluationService(settings=Settings(), db_manager=cast(DatabaseManager, object()))
+    without_builtins = EvaluationService(
+      settings=Settings(llm_judge=LlmJudgeSettings(provider='openai')),
+      db_manager=cast(DatabaseManager, object()),
+      include_builtin_metrics=False,
+    )
+    run_ids = [self.first.id, self.second.id]
+
+    with patch('syllo_eval.service.UnitOfWork') as unit_of_work:
+      for service in (without_judge, without_builtins):
+        with self.assertRaisesRegex(MetricSelectionError, 'needs the built-in metrics and an LLM judge'):
+          await service.evaluate_consistency(run_ids=run_ids)
+      for rubric_additions in ({'answer_correctness_judge': 'Cite.'}, {'answer_consistency_judge': '  '}):
+        with self.subTest(rubric_additions=rubric_additions), self.assertRaises(MetricSelectionError):
+          await self.service.evaluate_consistency(run_ids=run_ids, rubric_additions=rubric_additions)
+    unit_of_work.assert_not_called()
+
+  async def test_a_consistency_run_cannot_be_repeated(self) -> None:
+    consistency_run = _stored_run(datetime.now(timezone.utc))
+    consistency_run.config = {'compared_run_ids': [str(self.first.id), str(self.second.id)]}
+
+    with patch(
+      'syllo_eval.service.UnitOfWork',
+      return_value=_UnitOfWorkStub(_EvaluationRunsRepositoryStub(get_by_id_result=consistency_run)),
+    ):
+      with self.assertRaisesRegex(RepeatNotAllowedError, 'Source run is a consistency evaluation'):
+        await self.service.repeat_evaluation(source_run_id=consistency_run.id)
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import AsyncIterable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
@@ -7,7 +8,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel
 
 from syllo_eval.execution.agent_caller import AgentCallDispatcher
-from syllo_eval.evaluation.metric_planner import MetricPlanner
+from syllo_eval.evaluation.metric_planner import MetricPlanItem, MetricPlanner
 from syllo_eval.evaluation.plan_executor import PlanExecutor
 from syllo_eval.evaluation.trace_processor import TraceIntegration
 from syllo_eval.infrastructure.database import DatabaseManager
@@ -153,7 +154,12 @@ class SampleExecutor:
         error=error_msg,
       )
 
-    return await self._run_compute_phase(evaluation_run_sample, sample.id, trace_id, compute_timeout_seconds)
+    return await self._run_compute_phase(
+      evaluation_run_sample,
+      self._metric_planner.iter_plan_items(trace_id=trace_id, sample_id=sample.id),
+      trace_id,
+      compute_timeout_seconds,
+    )
 
   async def recompute(
     self,
@@ -170,35 +176,62 @@ class SampleExecutor:
       sample_id=sample_id,
       trace_id=trace_id,
     )
-    return await self._run_compute_phase(evaluation_run_sample, sample_id, trace_id, compute_timeout_seconds)
+    return await self._run_compute_phase(
+      evaluation_run_sample,
+      self._metric_planner.iter_plan_items(trace_id=trace_id, sample_id=sample_id),
+      trace_id,
+      compute_timeout_seconds,
+    )
+
+  async def compare(
+    self,
+    evaluation_run_id: UUID,
+    sample_id: UUID,
+    trace_ids: Sequence[str],
+    compute_timeout_seconds: float | None = None,
+  ) -> SampleExecutionResult:
+    """Compute the metrics that compare the stored traces of several runs of the sample.
+
+    The run sample records no trace, since it reads several.
+    """
+    if compute_timeout_seconds is not None and compute_timeout_seconds <= 0:
+      raise ValueError(f'compute_timeout_seconds must be > 0 when set, got {compute_timeout_seconds}')
+
+    evaluation_run_sample = await self._create_evaluation_run_sample(
+      evaluation_run_id=evaluation_run_id,
+      sample_id=sample_id,
+    )
+    return await self._run_compute_phase(
+      evaluation_run_sample,
+      self._metric_planner.iter_comparison_plan_items(trace_ids=trace_ids, sample_id=sample_id),
+      ','.join(trace_ids),
+      compute_timeout_seconds,
+    )
 
   async def _execute_pipeline(
     self,
     evaluation_run_sample_id: UUID,
-    sample_id: UUID,
-    trace_id: str,
+    plan_items: AsyncIterable[MetricPlanItem],
   ) -> list[MetricComputation]:
     return await self._plan_executor.execute(
-      plan_items=self._metric_planner.iter_plan_items(
-        trace_id=trace_id,
-        sample_id=sample_id,
-      ),
+      plan_items=plan_items,
       evaluation_run_sample_id=evaluation_run_sample_id,
     )
 
   async def _run_compute_phase(
     self,
     evaluation_run_sample: EvaluationRunSample,
-    sample_id: UUID,
+    plan_items: AsyncIterable[MetricPlanItem],
     trace_id: str,
     compute_timeout_seconds: float | None,
   ) -> SampleExecutionResult:
+    """Run the plan items; ``trace_id`` names the trace, or the comma-separated traces, in the logs."""
+    sample_id = evaluation_run_sample.sample_id
     try:
       async with asyncio.timeout(compute_timeout_seconds):
         computations = await self._execute_pipeline(
           evaluation_run_sample_id=evaluation_run_sample.id,
-          sample_id=sample_id,
-          trace_id=trace_id,
+          plan_items=plan_items,
         )
 
       logger.info(

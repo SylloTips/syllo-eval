@@ -24,6 +24,10 @@ An **import** evaluation scores traces exported to JSON files. A named adapter n
 the dataset sample whose prompt equals its request, and only matched samples are planned. It needs neither callers nor
 trace-source credentials, and the traces keep the agent timing they were recorded with.
 
+A **consistency** evaluation checks whether several finished runs of one agent version give equivalent answers to the
+same samples. It compares the answers that the runs stored in their traces, so it calls neither the agent nor the trace
+source. [Metrics](#metrics) explains how it scores the answers.
+
 ## Requirements
 
 - Python 3.12 or 3.13
@@ -279,6 +283,9 @@ poetry run my-eval repeat <evaluation-run-uuid> --sample-id <sample-uuid> --samp
 poetry run my-eval import traces/*.json --trace-adapter my-source \
   --agent-name my-agent --agent-version-tag v1 --dataset-id <dataset-uuid>
 
+# Check whether finished runs of one agent version give equivalent answers (two or more runs)
+poetry run my-eval consistency <evaluation-run-uuid> <evaluation-run-uuid> <evaluation-run-uuid>
+
 # Print the JSON report of a stored run, or write it with --report-path
 poetry run my-eval report <evaluation-run-uuid>
 ```
@@ -299,9 +306,9 @@ example `{"answer_correctness_judge": "The answer must cite the warranty clause.
 source run's additions. `--metadata` records a JSON object of your own on the run, for example
 `'{"experiment": "baseline"}'`: it is kept apart from the resolved `config`, shown in the run status and the report's
 `run.metadata`, and not inherited by repeats. `EvaluationService.update_evaluation_metadata()` merges top-level keys into
-it later. Each command prints a JSON summary with the run ID and status. The exit code is 0 for `COMPLETED` and
-`PARTIALLY_COMPLETED` runs, and non-zero when the run fails. `run`, `import` and `repeat` also write the report with
-`--report-path`. Run `--help` on any command for all options.
+it later. Each command prints a JSON summary with the run ID and status; `consistency` also lists the compared runs.
+The exit code is 0 for `COMPLETED` and `PARTIALLY_COMPLETED` runs, and non-zero when the run fails. `run`, `import`,
+`repeat` and `consistency` also write the report with `--report-path`. Run `--help` on any command for all options.
 
 ### HTTP API
 
@@ -317,6 +324,7 @@ poetry run uvicorn my_eval.app:app --port 8005
 | `GET` | `/evaluations/{id}/report` | Aggregated report of a finished run |
 | `POST` | `/evaluations/import` | Score exported traces in the background (start fields plus `traces` and optional `trace_adapter`, default `phoenix`) |
 | `POST` | `/evaluations/{id}/repeat` | Recompute metrics over the stored traces of a finished run (optional `metrics`, `rubric_additions`, `sample_ids` and `metadata`) |
+| `POST` | `/evaluations/consistency` | Check in the background whether finished runs of one agent version give equivalent answers (`run_ids`, at least two, optional `rubric_additions` and `metadata`) |
 | `POST` | `/evaluations/{id}/cancel` | Best-effort cancellation; the run ends as `FAILED` |
 | `POST` | `/datasets` | Import a dataset payload |
 | `GET` | `/datasets` | List datasets |
@@ -378,6 +386,7 @@ asyncio.run(main())
 | `disclosure_violation_judge` | Whether the answer shares information that only a confidential retrieved item holds; lower is better, and `pooled_ratio` counts such runs | LLM judge, `confidential_ids`, retrieved context |
 | `end_to_end_latency_seconds` | Seconds from the start of the agent's run to its end; `scores.median` and `scores.p95` are the p50 and p95 latency | — |
 | `latency_sla_compliance` | Whether the run's end-to-end latency is at most the latency SLA; `scores.mean` is the share of runs within it | `EVALUATION_LATENCY_SLA_SECONDS` |
+| `answer_consistency_judge` | Share of the pairs of runs whose answers to a sample are equivalent; only a consistency evaluation computes it | LLM judge, two or more runs |
 
 Retrieval metrics score the agent's final `selected` context, separately for documents and snippets. Rank-based
 metrics skip result sets the adapter didn't mark as ranked. A span with several ranked result sets holds several
@@ -506,6 +515,31 @@ the run completed. A call without a cost is not free, so a run with such a call 
 call failed, or whose answer correctness was skipped or failed. `runs` is the number of runs counted, `successful_runs`
 the number of successful ones among them, and `total_cost` their cost. `value` is the cost per successful run; it is
 null without a successful run.
+
+Answer consistency checks whether an agent gives an equivalent answer when it gets the same question again. Run the
+agent version on the dataset several times, with `run` or `import`. Then start a consistency evaluation over those runs.
+For each sample, the judge compares the answers of every pair of runs, in one call per pair. Two answers are equivalent
+when they give the same facts, values, names, conclusions and recommended actions, as far as the question asks for them,
+and do not contradict each other. Wording, greetings and extra tips do not matter. Two answers that decline for the same
+kind of reason are equivalent; an answer and a refusal are not.
+
+The score of a sample is the share of its pairs that are equivalent. With n answers there are n(n − 1)/2 pairs, so the
+sample costs n(n − 1)/2 judge calls. The run's `scores.mean` is the answer consistency of the agent version: the mean
+over the samples. Each computation records its counts in `metadata.score_ratio`, so `pooled_ratio` is the share of
+equivalent pairs over all samples, which weighs each sample by its number of pairs. `metadata.pairs` lists the two traces
+of each pair and whether they are equivalent; `raw_output` adds the judge's reasoning. Consistency is not correctness:
+an agent can be consistently wrong, so read it next to `answer_correctness_judge`.
+
+The runs to compare must have ended, evaluate one agent name and version tag on one dataset, and store traces of their
+own. A repeat stores none: it reuses the traces of its source run, so it cannot be compared with that run. The evaluation
+plans every sample that any of the runs planned, and compares the answers of the `agent_root` spans of the traces that
+the runs stored for the sample. A sample is skipped when fewer than two runs stored a trace for it, or fewer than two
+traces record an answer. An answer that a trace records as empty is still compared. A sample is also skipped when a
+trace has several answers, since that run gives no single answer. `run.config.compared_run_ids` lists the compared
+runs, from the earliest to the latest. The evaluation needs an LLM judge and takes rubric additions for
+`answer_consistency_judge`. It has no agent calls, so its report shows judge usage only. It cannot be repeated: start a
+new one over the same runs instead. In Python, `EvaluationService.evaluate_consistency(run_ids=[...])` returns a handle
+whose `execute()` runs it.
 
 A judge failure is a failed computation whose `metadata.failure` says why: `misaligned` (judgments that don't match the
 judged items), `truncated` (the output reached its token limit), `invalid_output`, `context_overflow`, `timeout` or

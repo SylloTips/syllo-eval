@@ -11,8 +11,10 @@ from fastapi.testclient import TestClient
 from syllo_eval.API.app import _drain_evaluation_tasks, create_app
 from syllo_eval.service import (
   AgentCallerSelectionError,
+  ConsistencyNotAllowedError,
   MetricSelectionError,
   RepeatNotAllowedError,
+  RunSelectionError,
   SampleSelectionError,
 )
 from syllo_eval.datasets import DatasetAlreadyExistsError, DatasetImportSummary, DatasetListPage
@@ -59,6 +61,7 @@ class _ServiceStub:
     self.cancel_calls: list[object] = []
     self.report_calls: list[object] = []
     self.repeat_calls: list[dict[str, object]] = []
+    self.consistency_calls: list[dict[str, object]] = []
     self.orphan_cleanup_calls = 0
 
   async def create_evaluation(
@@ -100,6 +103,12 @@ class _ServiceStub:
         'metadata': metadata,
       }
     )
+    if self._error is not None:
+      raise self._error
+    return self._started_evaluation
+
+  async def evaluate_consistency(self, *, run_ids, rubric_additions=None, metadata=None):
+    self.consistency_calls.append({'run_ids': run_ids, 'rubric_additions': rubric_additions, 'metadata': metadata})
     if self._error is not None:
       raise self._error
     return self._started_evaluation
@@ -416,6 +425,89 @@ class TestEvaluationApi(unittest.TestCase):
       response = client.post(f'/evaluations/{uuid4()}/repeat', json={'sample_ids': [str(uuid4())]})
 
     self.assertEqual(response.status_code, 400)
+
+  def test_post_consistency_returns_202_with_the_compared_runs(self) -> None:
+    first_run_id, second_run_id = uuid4(), uuid4()
+    run = self._build_run()
+    run.config = {'compared_run_ids': [str(first_run_id), str(second_run_id)]}
+    service = _ServiceStub(started_evaluation=_EvaluationHandleStub(run))
+    app = create_app(service=cast(Any, service))
+    scheduled_tasks: list[_FakeTask] = []
+
+    with (
+      patch('syllo_eval.API.app._create_evaluation_task', side_effect=self._build_task_factory(scheduled_tasks)),
+      TestClient(app) as client,
+    ):
+      response = client.post(
+        '/evaluations/consistency',
+        json={
+          'run_ids': [str(second_run_id), str(first_run_id)],
+          'rubric_additions': {'answer_consistency_judge': 'Ignore the order of listed items.'},
+          'metadata': {'arm': 'main'},
+        },
+      )
+
+    self.assertEqual(response.status_code, 202)
+    self.assertEqual(
+      response.json(),
+      {
+        'evaluation_run_id': str(run.id),
+        'status': 'RUNNING',
+        'agent_name': 'demo-agent',
+        'agent_version_tag': 'v-test',
+        'dataset_id': str(run.dataset_id),
+        'compared_run_ids': [str(first_run_id), str(second_run_id)],
+      },
+    )
+    self.assertEqual(
+      service.consistency_calls,
+      [
+        {
+          'run_ids': [second_run_id, first_run_id],
+          'rubric_additions': {'answer_consistency_judge': 'Ignore the order of listed items.'},
+          'metadata': {'arm': 'main'},
+        }
+      ],
+    )
+    self.assertEqual(len(scheduled_tasks), 1)
+
+  def test_post_consistency_rejects_fewer_than_two_runs_before_calling_the_service(self) -> None:
+    service = _ServiceStub()
+    app = create_app(service=cast(Any, service))
+
+    bodies: list[dict[str, list[str]]] = [
+      {},
+      {'run_ids': []},
+      {'run_ids': [str(uuid4())]},
+      {'run_ids': ['not-a-uuid', str(uuid4())]},
+    ]
+    with TestClient(app) as client:
+      for body in bodies:
+        with self.subTest(body=body):
+          response = client.post('/evaluations/consistency', json=body)
+
+          self.assertEqual(response.status_code, 422)
+
+    self.assertEqual(service.consistency_calls, [])
+
+  def test_post_consistency_maps_service_errors_to_http_statuses(self) -> None:
+    missing_run_id = uuid4()
+    cases = [
+      (NotFoundError('EvaluationRun', missing_run_id), 404, f'Evaluation run {missing_run_id} not found'),
+      (RunSelectionError('The runs evaluate different datasets.'), 400, 'The runs evaluate different datasets.'),
+      (MetricSelectionError('Answer consistency needs an LLM judge.'), 400, 'Answer consistency needs an LLM judge.'),
+      (ConsistencyNotAllowedError('Run x is still running.'), 409, 'Run x is still running.'),
+    ]
+    for error, status_code, detail in cases:
+      with self.subTest(error=type(error).__name__):
+        service = _ServiceStub(error=error)
+        app = create_app(service=cast(Any, service))
+
+        with TestClient(app) as client:
+          response = client.post('/evaluations/consistency', json={'run_ids': [str(uuid4()), str(uuid4())]})
+
+        self.assertEqual(response.status_code, status_code)
+        self.assertEqual(response.json(), {'detail': detail})
 
   def test_get_evaluations_returns_paginated_runs(self) -> None:
     completed_run = EvaluationRun(

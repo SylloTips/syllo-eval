@@ -15,6 +15,7 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.access_and_disclos
   AccessViolationMetric,
   DisclosureViolationJudgeMetric,
 )
+from syllo_eval.evaluation.metrics.implementations.enterprise.answer_consistency import AnswerConsistencyJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.enterprise.claim_citation_coverage import (
   BaseClaimCitationCoverageMetric,
   ClaimCitationCoverageClaimLevelClaimExtractorMetric,
@@ -130,6 +131,10 @@ BUILTIN_METRICS: tuple[type[EvaluationMetric], ...] = (
   LatencySlaComplianceMetric,
 )
 
+# Metrics that compare the answers that several runs of one agent version gave to the same sample. Only a consistency
+# evaluation plans them, so they are not in the inventory of a run.
+CONSISTENCY_METRICS: tuple[type[EvaluationMetric], ...] = (AnswerConsistencyJudgeMetric,)
+
 OPT_IN_METRIC_NAMES = frozenset(
   metric_class.metric_name
   for metric_class in BUILTIN_METRICS
@@ -164,10 +169,11 @@ def available_metric_names(
   llm_judge_enabled: bool,
   claim_extractor_enabled: bool = False,
   latency_sla_enabled: bool = False,
+  metric_classes: Sequence[type[EvaluationMetric]] = BUILTIN_METRICS,
 ) -> list[str]:
   return [
     metric_class.metric_name
-    for metric_class in BUILTIN_METRICS
+    for metric_class in metric_classes
     if _is_available(metric_class, llm_judge_enabled, claim_extractor_enabled, latency_sla_enabled)
   ]
 
@@ -179,7 +185,11 @@ def required_clients(selected_metric_names: Sequence[str]) -> MetricClientRequir
   ``requires_judge_client`` — there is no separate rule here to keep in step.
   """
   selected = {name.strip().lower() for name in selected_metric_names}
-  chosen = [metric_class for metric_class in BUILTIN_METRICS if metric_class.metric_name.lower() in selected]
+  chosen = [
+    metric_class
+    for metric_class in (*BUILTIN_METRICS, *CONSISTENCY_METRICS)
+    if metric_class.metric_name.lower() in selected
+  ]
   return MetricClientRequirements(
     judge=any(metric_class.requires_judge_client for metric_class in chosen),
     claim_extractor=any(metric_class.requires_claim_extractor_client for metric_class in chosen),
@@ -192,9 +202,10 @@ def build_available_metrics(
   rubric_additions: Mapping[str, str] | None = None,
   retrieval_span_types: Sequence[str] = ('agent_root',),
   latency_sla_seconds: float | None = None,
+  metric_classes: Sequence[type[EvaluationMetric]] = BUILTIN_METRICS,
 ) -> list[EvaluationMetric]:
   metrics: list[EvaluationMetric] = []
-  for metric_class in BUILTIN_METRICS:
+  for metric_class in metric_classes:
     if not _is_available(
       metric_class, judge_client is not None, claim_extractor_client is not None, latency_sla_seconds is not None
     ):

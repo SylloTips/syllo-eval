@@ -1,6 +1,6 @@
 """Business metrics for enterprise agents: how they back, qualify and govern their answers, what they do when they
-should not simply answer, whether they keep to the policies, access restrictions and disclosure rules of a run, and
-whether they answer in time."""
+should not simply answer, whether they keep to the policies, access restrictions and disclosure rules of a run,
+whether they answer in time, and whether separate runs give the same answer."""
 
 from syllo_eval.evaluation.metrics.implementations.enterprise.abstention import (
   AbstentionPrecisionJudgeMetric,
@@ -10,6 +10,7 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.access_and_disclos
   AccessViolationMetric,
   DisclosureViolationJudgeMetric,
 )
+from syllo_eval.evaluation.metrics.implementations.enterprise.answer_consistency import AnswerConsistencyJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.enterprise.claim_citation_coverage import (
   ClaimCitationCoverageClaimLevelClaimExtractorMetric,
   ClaimCitationCoverageClaimLevelJudgeMetric,
@@ -50,6 +51,7 @@ __all__ = [
   'AbstentionPrecisionJudgeMetric',
   'AbstentionRecallJudgeMetric',
   'AccessViolationMetric',
+  'AnswerConsistencyJudgeMetric',
   'ClaimCitationCoverageClaimLevelClaimExtractorMetric',
   'ClaimCitationCoverageClaimLevelJudgeMetric',
   'ClaimCitationCoverageQuestionLevelClaimExtractorMetric',

@@ -19,6 +19,7 @@ from syllo_eval.evaluation.metric_planner import MetricPlanner
 from syllo_eval.evaluation.metric_registry import MetricRegistry
 from syllo_eval.evaluation.metrics.available import (
   BUILTIN_METRICS,
+  CONSISTENCY_METRICS,
   OPT_IN_METRIC_NAMES,
   MetricClientRequirements,
   available_metric_names,
@@ -64,6 +65,15 @@ class RepeatNotAllowedError(ValueError):
 
 class SampleSelectionError(ValueError):
   """Raised when requested sample ids are not traced samples of the source run."""
+
+
+class RunSelectionError(ValueError):
+  """Raised when the runs selected for a consistency evaluation are not distinct runs of one agent version on one
+  dataset, each with traces of its own."""
+
+
+class ConsistencyNotAllowedError(ValueError):
+  """Raised when a run selected for a consistency evaluation is still running or has no stored traces."""
 
 
 def build_db_manager(settings: Settings) -> DatabaseManager:
@@ -160,7 +170,9 @@ def _resolve_rubric_additions(
   rubric_additions: Mapping[str, str] | None, selected_metric_names: Sequence[str]
 ) -> dict[str, str]:
   judge_metric_names = {
-    metric_class.metric_name for metric_class in BUILTIN_METRICS if metric_class.requires_judge_client
+    metric_class.metric_name
+    for metric_class in (*BUILTIN_METRICS, *CONSISTENCY_METRICS)
+    if metric_class.requires_judge_client
   }
   names_by_normalized = {
     _normalize_metric_name(name): name for name in selected_metric_names if name in judge_metric_names
@@ -174,6 +186,50 @@ def _resolve_rubric_additions(
       raise MetricSelectionError(f'Rubric addition for {name} cannot be blank')
     resolved[name] = text.strip()
   return resolved
+
+
+def _check_comparable_runs(runs: Sequence[EvaluationRun]) -> None:
+  """Reject runs that are still running, or that are not runs of one agent version on one dataset."""
+  for run in runs:
+    if run.status == EvaluationStatus.RUNNING:
+      raise ConsistencyNotAllowedError(f'Run {run.id} is still running.')
+  if len({run.agent_id for run in runs}) > 1:
+    raise RunSelectionError(
+      'The runs evaluate different agent versions: compare runs of one agent name and version tag.'
+    )
+  if len({run.dataset_id for run in runs}) > 1:
+    raise RunSelectionError('The runs evaluate different datasets: compare runs on one dataset.')
+
+
+def _plan_comparison(
+  runs: Sequence[EvaluationRun],
+  run_samples_by_run: Mapping[UUID, Sequence[EvaluationRunSample]],
+  planned_sample_ids_by_run: Mapping[UUID, Sequence[UUID]],
+) -> tuple[list[UUID], dict[UUID, list[str]]]:
+  """The samples that any of the runs planned, and the traces that the runs stored for each sample, in run order.
+
+  A repeat stores no trace of its own: it reuses the traces of its source run, so it cannot be compared with it.
+  """
+  planned_sample_ids: dict[UUID, None] = {}
+  compared_trace_ids: dict[UUID, list[str]] = {}
+  run_ids_by_trace_id: dict[str, UUID] = {}
+  for run in runs:
+    run_samples = run_samples_by_run[run.id]
+    if all(run_sample.trace_id is None for run_sample in run_samples):
+      raise ConsistencyNotAllowedError(f'Run {run.id} has no stored traces to compare.')
+    planned_sample_ids.update(dict.fromkeys(planned_sample_ids_by_run[run.id]))
+    for run_sample in run_samples:
+      planned_sample_ids.setdefault(run_sample.sample_id)
+      if run_sample.trace_id is None:
+        continue
+      owner_run_id = run_ids_by_trace_id.setdefault(run_sample.trace_id, run.id)
+      if owner_run_id != run.id:
+        raise RunSelectionError(
+          f'Runs {owner_run_id} and {run.id} share trace {run_sample.trace_id}: a repeat reuses the traces of its '
+          'source run, so compare runs that stored traces of their own.'
+        )
+      compared_trace_ids.setdefault(run_sample.sample_id, []).append(run_sample.trace_id)
+  return list(planned_sample_ids), compared_trace_ids
 
 
 def _normalize_metric_name(metric_name: str) -> str:
@@ -206,6 +262,7 @@ def _build_metric_registry(
   rubric_additions: Mapping[str, str] | None = None,
   retrieval_span_types: Sequence[str] = ('agent_root',),
   latency_sla_seconds: float | None = None,
+  metric_classes: Sequence[type[EvaluationMetric]] = BUILTIN_METRICS,
 ) -> MetricRegistry:
   registry = MetricRegistry(db_manager=db_manager)
   metrics = (
@@ -215,6 +272,7 @@ def _build_metric_registry(
       rubric_additions=rubric_additions,
       retrieval_span_types=retrieval_span_types,
       latency_sla_seconds=latency_sla_seconds,
+      metric_classes=metric_classes,
     )
     if include_builtin_metrics
     else []
@@ -325,7 +383,11 @@ class EvaluationService:
     self._trace_client = trace_client
     self._trace_integration = trace_integration
     self._judge_client_factory = judge_client_factory
-    builtins = [metric_class.metric_name for metric_class in BUILTIN_METRICS] if include_builtin_metrics else []
+    builtins = (
+      [metric_class.metric_name for metric_class in (*BUILTIN_METRICS, *CONSISTENCY_METRICS)]
+      if include_builtin_metrics
+      else []
+    )
     _reject_bad_metric_names([*builtins, *(metric.name for metric in self._custom_metrics)])
 
   @property
@@ -582,6 +644,10 @@ class EvaluationService:
         raise NotFoundError('evaluation_run', source_run_id)
       if source_run.status == EvaluationStatus.RUNNING:
         raise RepeatNotAllowedError('Source run is still running.')
+      if (source_run.config or {}).get('compared_run_ids'):
+        raise RepeatNotAllowedError(
+          'Source run is a consistency evaluation: start a new one over the runs that it compared.'
+        )
 
       source_metric_names = await uow.evaluation_run_metrics.list_metrics(source_run_id)
       source_run_samples = await uow.evaluation_run_samples.list_by_evaluation_run(source_run_id)
@@ -608,6 +674,78 @@ class EvaluationService:
       sample_trace_timeout=None,
       sample_compute_timeout=sample_compute_timeout,
       source_run_id=source_run.id,
+      rubric_additions=resolved_rubric_additions,
+      metadata=metadata,
+    )
+    try:
+      run = await execution.create_run()
+    except BaseException:
+      await execution.close()
+      raise
+
+    return EvaluationHandle(run=run, _execution=execution, agent_name=agent.name, agent_version_tag=agent.version_tag)
+
+  async def evaluate_consistency(
+    self,
+    *,
+    run_ids: Sequence[UUID],
+    max_concurrent_samples: int | None = None,
+    max_concurrent_tasks: int | None = None,
+    sample_compute_timeout: float | None = None,
+    rubric_additions: Mapping[str, str] | None = None,
+    metadata: Mapping[str, JsonValue] | None = None,
+  ) -> EvaluationHandle:
+    """Judge whether runs of one agent version give equivalent answers to each sample, without calling the agent.
+
+    The runs must have ended, evaluate one agent version on one dataset, and store traces of their own. For each sample
+    that any of them planned, every pair of the traces that they stored for it is compared.
+    """
+    if len(set(run_ids)) != len(run_ids):
+      raise RunSelectionError('Run ids must be distinct.')
+    if len(run_ids) < 2:
+      raise RunSelectionError('Select at least two runs to compare.')
+    selected_metric_names = (
+      available_metric_names(
+        llm_judge_enabled=self._settings.llm_judge.provider is not None, metric_classes=CONSISTENCY_METRICS
+      )
+      if self._include_builtin_metrics
+      else []
+    )
+    if not selected_metric_names:
+      raise MetricSelectionError(
+        'Answer consistency needs the built-in metrics and an LLM judge: set LLM_JUDGE_PROVIDER.'
+      )
+    resolved_rubric_additions = _resolve_rubric_additions(rubric_additions, selected_metric_names)
+
+    async with UnitOfWork(self._db_manager) as uow:
+      runs: list[EvaluationRun] = []
+      for run_id in run_ids:
+        source_run = await uow.evaluation_runs.get_by_id(run_id)
+        if source_run is None:
+          raise NotFoundError('evaluation_run', run_id)
+        runs.append(source_run)
+      runs.sort(key=lambda source_run: (source_run.start_time, source_run.id))
+      _check_comparable_runs(runs)
+      run_samples_by_run = {
+        source_run.id: await uow.evaluation_run_samples.list_by_evaluation_run(source_run.id) for source_run in runs
+      }
+      planned_sample_ids_by_run = {
+        source_run.id: await uow.evaluation_run_plan_samples.list_sample_ids(source_run.id) for source_run in runs
+      }
+      agent = await uow.agents.get_by_id_or_raise(runs[0].agent_id)
+
+    planned_sample_ids, compared_trace_ids = _plan_comparison(runs, run_samples_by_run, planned_sample_ids_by_run)
+    execution = await self._build_execution_from_plan(
+      agent_id=agent.id,
+      dataset_id=runs[0].dataset_id,
+      selected_metric_names=selected_metric_names,
+      planned_sample_ids=planned_sample_ids,
+      max_concurrent_samples=max_concurrent_samples,
+      max_concurrent_tasks=max_concurrent_tasks,
+      sample_trace_timeout=None,
+      sample_compute_timeout=sample_compute_timeout,
+      compared_trace_ids=compared_trace_ids,
+      compared_run_ids=[source_run.id for source_run in runs],
       rubric_additions=resolved_rubric_additions,
       metadata=metadata,
     )
@@ -675,6 +813,8 @@ class EvaluationService:
     agent_call_dispatcher: AgentCallDispatcher | None = None,
     trace_adapter: TraceAdapter | None = None,
     imported_trace_ids: Mapping[UUID, str] | None = None,
+    compared_trace_ids: Mapping[UUID, Sequence[str]] | None = None,
+    compared_run_ids: Sequence[UUID] = (),
     rubric_additions: Mapping[str, str] | None = None,
     metadata: Mapping[str, JsonValue] | None = None,
   ) -> _PreparedEvaluationExecution:
@@ -692,7 +832,7 @@ class EvaluationService:
     )
     max_concurrent_samples = options.max_concurrent_samples
     max_concurrent_tasks = options.max_concurrent_tasks
-    uses_stored_traces = source_run_id is not None or imported_trace_ids is not None
+    uses_stored_traces = source_run_id is not None or imported_trace_ids is not None or compared_trace_ids is not None
     sample_trace_timeout = None if uses_stored_traces else options.sample_trace_timeout
     sample_compute_timeout = options.sample_compute_timeout
     async with AsyncExitStack() as resources:
@@ -725,6 +865,7 @@ class EvaluationService:
           sample_compute_timeout=sample_compute_timeout,
           retrieval_span_types=options.retrieval_span_types,
           latency_sla_seconds=options.latency_sla_seconds,
+          compared_run_ids=compared_run_ids,
         ),
         source_run_id=source_run_id,
         metadata=None if metadata is None else dict(metadata),
@@ -739,6 +880,7 @@ class EvaluationService:
         rubric_additions=rubric_additions,
         retrieval_span_types=options.retrieval_span_types,
         latency_sla_seconds=options.latency_sla_seconds,
+        metric_classes=CONSISTENCY_METRICS if compared_trace_ids is not None else BUILTIN_METRICS,
       )
       await metric_registry.sync_with_persistence()
 
@@ -772,6 +914,7 @@ class EvaluationService:
         sample_trace_timeout_seconds=sample_trace_timeout,
         sample_compute_timeout_seconds=sample_compute_timeout,
         imported_trace_ids=imported_trace_ids,
+        compared_trace_ids=compared_trace_ids,
       )
       execution = _PreparedEvaluationExecution(orchestrator=orchestrator, config=config, resources=resources.pop_all())
     return execution
@@ -817,6 +960,7 @@ class EvaluationService:
     sample_compute_timeout: float | None,
     retrieval_span_types: Sequence[str],
     latency_sla_seconds: float | None,
+    compared_run_ids: Sequence[UUID] = (),
   ) -> dict[str, object | None]:
     models = list(getattr(judge_client, 'models', ()))
     return {
@@ -835,12 +979,14 @@ class EvaluationService:
       'retrieval_span_types': list(retrieval_span_types) if self._include_builtin_metrics else None,
       # The end-to-end latency that latency SLA compliance accepted, if the run set one.
       'latency_sla_seconds': latency_sla_seconds if self._include_builtin_metrics else None,
+      # The runs whose answers a consistency evaluation compared, from the earliest to the latest.
+      'compared_run_ids': [str(run_id) for run_id in compared_run_ids] or None,
       'prompt_versions': {
         name: version
         for name, version in (
           *(
             (metric_class.metric_name, getattr(metric_class, 'prompt_version', None))
-            for metric_class in (BUILTIN_METRICS if self._include_builtin_metrics else ())
+            for metric_class in ((*BUILTIN_METRICS, *CONSISTENCY_METRICS) if self._include_builtin_metrics else ())
           ),
           *((metric.name, vars(type(metric)).get('prompt_version')) for metric in self._custom_metrics),
         )
