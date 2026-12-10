@@ -25,6 +25,7 @@ from syllo_eval.datasets import (
   DatasetService,
   load_dataset_json,
 )
+from syllo_eval.evaluation.run_comparison import ComparisonNotAllowedError, RunComparison
 from syllo_eval.evaluation.trace_import import load_trace_file
 from syllo_eval.logging_utils import LoggingSettings, configure_logging
 from syllo_eval.model import EvaluationRun, EvaluationStatus
@@ -100,6 +101,21 @@ def _add_metadata_argument(parser: argparse.ArgumentParser) -> None:
   )
 
 
+def _add_compare_to_arguments(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+    '--compare-to',
+    type=_parse_uuid,
+    default=None,
+    help='Reference run UUID: after the run finishes, compare it with this run. Needs --comparison-path.',
+  )
+  parser.add_argument('--comparison-path', type=Path, default=None, help='Write the JSON comparison to this path.')
+
+
+def _require_comparison_path(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+  if args.compare_to is not None and args.comparison_path is None:
+    parser.error('--compare-to needs --comparison-path')
+
+
 def build_main_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(prog=prog, description='Evaluate agents from the traces they leave.')
   parser.add_argument(
@@ -111,7 +127,7 @@ def build_main_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
   )
   parser.add_argument(
     'command',
-    choices=['run', 'import', 'repeat', 'consistency', 'report', 'dataset'],
+    choices=['run', 'import', 'repeat', 'consistency', 'report', 'compare', 'dataset'],
     help='Command to run; see <command> --help.',
   )
   parser.add_argument('args', nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
@@ -179,6 +195,7 @@ def build_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
     default=None,
     help='If set, write the JSON evaluation report to this path after the run finishes.',
   )
+  _add_compare_to_arguments(parser)
   _add_rubric_additions_argument(parser)
   _add_metadata_argument(parser)
   return parser
@@ -200,6 +217,8 @@ async def _run(
   report_path: Path | None,
   rubric_additions: dict[str, str] | None,
   metadata: dict[str, JsonValue] | None = None,
+  compare_to: UUID | None = None,
+  comparison_path: Path | None = None,
 ) -> EvaluationRun:
   try:
     await service.initialize()
@@ -215,9 +234,29 @@ async def _run(
       metadata=metadata,
     )
     await _write_report(service, run.id, report_path)
+    await _write_comparison(service, compare_to, run.id, comparison_path)
     return run
   finally:
     await service.close()
+
+
+async def _write_comparison(
+  service: EvaluationService, reference_run_id: UUID | None, candidate_run_id: UUID, path: Path | None
+) -> None:
+  if reference_run_id is None or path is None:
+    return
+  try:
+    comparison = await service.compare_evaluations(reference_run_id=reference_run_id, candidate_run_id=candidate_run_id)
+  except ComparisonNotAllowedError as err:
+    logger.error('Comparison with run %s refused: %s', reference_run_id, err)
+    return
+  _save_comparison(comparison, path)
+
+
+def _save_comparison(comparison: RunComparison, path: Path) -> None:
+  path.parent.mkdir(parents=True, exist_ok=True)
+  path.write_text(comparison.model_dump_json(indent=2))
+  logger.info('Run comparison written to %s', path)
 
 
 async def _write_report(service: EvaluationService, run_id: UUID, report_path: Path | None) -> None:
@@ -246,6 +285,7 @@ async def _import(service: EvaluationService, args: argparse.Namespace) -> Evalu
     )
     run = await started.execute()
     await _write_report(service, run.id, args.report_path)
+    await _write_comparison(service, args.compare_to, run.id, args.comparison_path)
     return run
   finally:
     await service.close()
@@ -304,6 +344,22 @@ async def _report(service: EvaluationService, run_id: UUID, report_path: Path | 
       print((await service.get_evaluation_report(run_id)).model_dump_json(indent=2))
     else:
       await _write_report(service, run_id, report_path)
+  finally:
+    await service.close()
+
+
+async def _compare(service: EvaluationService, args: argparse.Namespace) -> None:
+  try:
+    await service.initialize()
+    comparison = await service.compare_evaluations(
+      reference_run_id=args.reference,
+      candidate_run_id=args.candidate,
+      metrics=None if args.metrics is None else [metric.strip() for metric in args.metrics.split(',')],
+    )
+    if args.report_path is None:
+      print(comparison.model_dump_json(indent=2))
+    else:
+      _save_comparison(comparison, args.report_path)
   finally:
     await service.close()
 
@@ -448,6 +504,26 @@ def build_report_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
   return parser
 
 
+def build_compare_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
+  parser = argparse.ArgumentParser(
+    prog=f'{prog} compare',
+    description='Compare a candidate run with a reference run, question by question, and print the JSON comparison.',
+  )
+  parser.add_argument('--reference', required=True, type=_parse_uuid, help='Reference evaluation run UUID.')
+  parser.add_argument('--candidate', required=True, type=_parse_uuid, help='Candidate evaluation run UUID.')
+  parser.add_argument(
+    '--metrics', help='Optional comma-separated metrics to compare. Defaults to every metric selected in both runs.'
+  )
+  parser.add_argument('--report-path', type=Path, default=None, help='Write the comparison to this path instead.')
+  parser.add_argument(
+    '--log-level',
+    choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
+    default=None,
+    help='Logging level.',
+  )
+  return parser
+
+
 def build_import_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(
     prog=f'{prog} import',
@@ -480,6 +556,7 @@ def build_import_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
     help='Maximum number of concurrent metric computations per sample.',
   )
   parser.add_argument('--report-path', type=Path, default=None, help='If set, write the JSON report to this path.')
+  _add_compare_to_arguments(parser)
   _add_rubric_additions_argument(parser)
   _add_metadata_argument(parser)
   parser.add_argument(
@@ -511,6 +588,7 @@ def main(
     'repeat': _main_repeat,
     'consistency': _main_consistency,
     'report': _main_report,
+    'compare': _main_compare,
   }
   return commands[main_args.command](main_args.args, service_factory, prog)
 
@@ -518,6 +596,7 @@ def main(
 def _main_run(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -> int:
   parser = build_parser(prog)
   args = parser.parse_args(argv)
+  _require_comparison_path(parser, args)
   configure_logging(LoggingSettings.from_env(level_override=args.log_level))
 
   try:
@@ -550,6 +629,8 @@ def _main_run(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -
         report_path=report_path,
         rubric_additions=args.rubric_additions,
         metadata=args.metadata,
+        compare_to=args.compare_to,
+        comparison_path=args.comparison_path,
       )
     )
   except AgentCallerSelectionError as err:
@@ -629,7 +710,9 @@ def _main_dataset(argv: Sequence[str], prog: str) -> int:
 
 
 def _main_import(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -> int:
-  args = build_import_parser(prog).parse_args(argv)
+  parser = build_import_parser(prog)
+  args = parser.parse_args(argv)
+  _require_comparison_path(parser, args)
   configure_logging(LoggingSettings.from_env(level_override=args.log_level))
 
   try:
@@ -735,6 +818,20 @@ def _main_report(argv: Sequence[str], service_factory: ServiceFactory, prog: str
     asyncio.run(_report(service_factory(Settings()), args.run_id, args.report_path))
   except Exception:
     logger.exception('Evaluation report failed')
+    return 1
+  return 0
+
+
+def _main_compare(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -> int:
+  args = build_compare_parser(prog).parse_args(argv)
+  configure_logging(LoggingSettings.from_env(level_override=args.log_level))
+  try:
+    asyncio.run(_compare(service_factory(Settings()), args))
+  except ComparisonNotAllowedError as err:
+    logger.error('%s', err)
+    return 1
+  except Exception:
+    logger.exception('Run comparison failed')
     return 1
   return 0
 

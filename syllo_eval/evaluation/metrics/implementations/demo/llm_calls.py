@@ -8,6 +8,7 @@ class LlmCallsMetric(SpanGroupEvaluationMetric):
   """Score equals the number of LLM spans in the group."""
 
   metric_name = 'llm_calls'
+  higher_is_better = False
   metric_description = 'Returns the number of llm spans in the trace.'
 
   @property

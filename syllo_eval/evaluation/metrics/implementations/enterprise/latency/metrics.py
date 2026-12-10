@@ -24,6 +24,7 @@ class EndToEndLatencyMetric(SpanEvaluationMetric):
   """The run's end-to-end latency, in seconds."""
 
   metric_name = 'end_to_end_latency_seconds'
+  higher_is_better = False
   metric_description = (
     "Returns the seconds from the start of the agent's run to its end, as its root span records them."
   )

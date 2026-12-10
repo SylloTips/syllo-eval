@@ -28,6 +28,7 @@ from syllo_eval.evaluation.metrics.available import (
 )
 from syllo_eval.evaluation.metrics.contracts import EvaluationMetric
 from syllo_eval.evaluation.plan_executor import PlanExecutor
+from syllo_eval.evaluation.run_comparison import MetricDefinition, RunComparison, build_run_comparison
 from syllo_eval.evaluation.trace_adapter import PhoenixTraceAdapter, TraceAdapter
 from syllo_eval.evaluation.trace_import import (
   ImportedTrace,
@@ -486,6 +487,15 @@ class EvaluationService:
 
   async def get_evaluation_report(self, run_id: UUID) -> EvaluationReport:
     return await EvaluationReportAggregator(self._db_manager).build(run_id)
+
+  async def compare_evaluations(
+    self, *, reference_run_id: UUID, candidate_run_id: UUID, metrics: Sequence[str] | None = None
+  ) -> RunComparison:
+    metrics_by_name: dict[str, MetricDefinition] = {
+      **{metric_class.metric_name: metric_class for metric_class in BUILTIN_METRICS if self._include_builtin_metrics},
+      **{metric.name: metric for metric in self._custom_metrics},
+    }
+    return await build_run_comparison(self._db_manager, reference_run_id, candidate_run_id, metrics_by_name, metrics)
 
   async def fail_evaluation_run(self, run_id: UUID) -> EvaluationRun:
     async with UnitOfWork(self._db_manager) as uow:
@@ -975,6 +985,9 @@ class EvaluationService:
       'llm_judge_models': models or None,
       'orbitals_claim_extractor_model': (
         self._settings.orbitals.claim_extractor_model if self._settings.orbitals.api_key is not None else None
+      ),
+      'orbitals_ai_service_description': (
+        self._settings.orbitals.ai_service_description if self._settings.orbitals.api_key is not None else None
       ),
       'max_concurrent_samples': max_concurrent_samples,
       'max_concurrent_tasks': max_concurrent_tasks,

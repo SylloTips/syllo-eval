@@ -288,6 +288,9 @@ poetry run my-eval consistency <evaluation-run-uuid> <evaluation-run-uuid> <eval
 
 # Print the JSON report of a stored run, or write it with --report-path
 poetry run my-eval report <evaluation-run-uuid>
+
+# Compare a candidate run with a reference run, question by question
+poetry run my-eval compare --reference <reference-run-uuid> --candidate <candidate-run-uuid>
 ```
 
 `import` needs no caller, so it works with the installed `syllo-eval` as is; `run` fails without one and points to
@@ -308,7 +311,11 @@ source run's additions. `--metadata` records a JSON object of your own on the ru
 `run.metadata`, and not inherited by repeats. `EvaluationService.update_evaluation_metadata()` merges top-level keys into
 it later. Each command prints a JSON summary with the run ID and status; `consistency` also lists the compared runs.
 The exit code is 0 for `COMPLETED` and `PARTIALLY_COMPLETED` runs, and non-zero when the run fails. `run`, `import`,
-`repeat` and `consistency` also write the report with `--report-path`. Run `--help` on any command for all options.
+`repeat` and `consistency` also write the report with `--report-path`, and `run` and `import` compare the new run
+with a reference run with `--compare-to <run-uuid> --comparison-path <path>`. A comparison reports each metric's
+regression rate and net improvement and lists the regressed questions;
+[`run_comparison.py`](syllo_eval/evaluation/run_comparison.py) holds the outcome and comparability rules. Run `--help`
+on any command for all options.
 
 ### HTTP API
 
