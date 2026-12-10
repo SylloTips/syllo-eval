@@ -1,4 +1,5 @@
 import asyncio
+import math
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
@@ -157,6 +158,9 @@ def compare_runs(
 ) -> RunComparison:
   if reference.run.dataset_id != candidate.run.dataset_id:
     raise ComparisonNotAllowedError('The runs evaluate different datasets.')
+  for data in (reference, candidate):
+    if (data.run.config or {}).get('plan_snapshot_version') is None:
+      raise ComparisonNotAllowedError(f'Run {data.run.id} has no saved plan: re-score it with `repeat`.')
 
   selected = [name for name in reference.metrics if name in candidate.metrics]
   if metrics is not None:
@@ -184,7 +188,11 @@ def compare_runs(
     if _differs(reference_config, candidate_config, key, name)
   ]
   run_settings = dict.fromkeys(key for name in compared for key in _run_settings(metrics_by_name[name]))
-  mismatches.extend(key for key in run_settings if _differs(reference_config, candidate_config, key))
+  mismatches.extend(
+    key
+    for key in run_settings
+    if _differs(reference_config, candidate_config, key, nullable=key == 'orbitals_ai_service_description')
+  )
   if _differs(reference_config, candidate_config, 'sample_trace_timeout_seconds') and any(
     _agent_failed(reference_samples.get(sample_id)) or _agent_failed(candidate_samples.get(sample_id))
     for sample_id in paired
@@ -265,13 +273,15 @@ def _state(
   if sample.status == EvaluationSampleStatus.FAILED:
     return ('agent_failed' if _agent_failed(sample) else 'sample_failed'), None
   metric_computations = computations.get((sample.id, metric), [])
-  if any(computation.status == MetricComputationStatus.FAILED for computation in metric_computations):
-    return 'scoring_failed', None
   scores = [
     computation.score
     for computation in metric_computations
     if computation.status == MetricComputationStatus.COMPLETED and computation.score is not None
   ]
+  if any(computation.status == MetricComputationStatus.FAILED for computation in metric_computations) or not all(
+    map(math.isfinite, scores)
+  ):
+    return 'scoring_failed', None
   return ('scored', statistics.mean(scores)) if scores else ('skipped', None)
 
 
@@ -334,10 +344,15 @@ def _setting(config: Mapping[str, Any] | None, key: str, metric: str | None) -> 
 
 
 def _differs(
-  reference: Mapping[str, Any] | None, candidate: Mapping[str, Any] | None, key: str, metric: str | None = None
+  reference: Mapping[str, Any] | None,
+  candidate: Mapping[str, Any] | None,
+  key: str,
+  metric: str | None = None,
+  *,
+  nullable: bool = True,
 ) -> bool:
-  reference_value, candidate_value = _setting(reference, key, metric), _setting(candidate, key, metric)
-  return reference_value is _MISSING or candidate_value is _MISSING or reference_value != candidate_value
+  values = _setting(reference, key, metric), _setting(candidate, key, metric)
+  return values[0] != values[1] or any(value is _MISSING or (value is None and not nullable) for value in values)
 
 
 def _run(data: RunData) -> RunComparisonRun:

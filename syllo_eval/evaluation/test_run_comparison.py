@@ -1,3 +1,4 @@
+import math
 import unittest
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ METRICS: dict[str, MetricDefinition] = {
   'access_violation': AccessViolationMetric,
 }
 CONFIG: dict[str, Any] = {
+  'plan_snapshot_version': 1,
   'prompt_versions': {'answer_correctness_judge': 'v1'},
   'rubric_additions': {},
   'llm_judge_provider': 'provider',
@@ -139,7 +141,11 @@ class RunComparisonTest(unittest.TestCase):
 
   def test_rates_are_null_without_decided_questions(self) -> None:
     sample_id = uuid4()
-    comparison = compare_runs(_run_data({sample_id: {}}), _run_data({sample_id: {}}), METRICS)
+    comparison = compare_runs(
+      _run_data({sample_id: {'answer_correctness_judge': math.nan}}),
+      _run_data({sample_id: {'answer_correctness_judge': 1.0}}),
+      METRICS,
+    )
 
     self.assertEqual(
       [
@@ -148,6 +154,7 @@ class RunComparisonTest(unittest.TestCase):
       ],
       [(0, None, None, None)] * 2,
     )
+    self.assertEqual(comparison.per_question[0].metrics['answer_correctness_judge'].reference_state, 'scoring_failed')
 
   def test_refuses_runs_scored_differently(self) -> None:
     sample_id = uuid4()
@@ -158,10 +165,14 @@ class RunComparisonTest(unittest.TestCase):
         {sample_id: {}}, rubric_additions={'answer_correctness_judge': 'Cite the clause.'}
       ),
       r'prompt_versions\[access_violation\]': _run_data({sample_id: {}}, prompt_versions=None),
+      'no saved plan': _run_data({sample_id: {}}, plan_snapshot_version=None),
     }
     for field, candidate in cases.items():
       with self.subTest(field=field), self.assertRaisesRegex(ComparisonNotAllowedError, field):
         compare_runs(reference, candidate, METRICS)
+    unrecorded = _run_data({sample_id: {}}, llm_judge_models=None)
+    with self.assertRaisesRegex(ComparisonNotAllowedError, 'llm_judge_models'):
+      compare_runs(unrecorded, unrecorded, METRICS)
     other_dataset = _run_data({sample_id: {}})
     other_dataset.run.dataset_id = uuid4()
     with self.assertRaisesRegex(ComparisonNotAllowedError, 'different datasets'):

@@ -312,10 +312,10 @@ source run's additions. `--metadata` records a JSON object of your own on the ru
 it later. Each command prints a JSON summary with the run ID and status; `consistency` also lists the compared runs.
 The exit code is 0 for `COMPLETED` and `PARTIALLY_COMPLETED` runs, and non-zero when the run fails. `run`, `import`,
 `repeat` and `consistency` also write the report with `--report-path`, and `run` and `import` compare the new run
-with a reference run with `--compare-to <run-uuid> --comparison-path <path>`. A comparison reports each metric's
-regression rate and net improvement and lists the regressed questions;
-[`run_comparison.py`](syllo_eval/evaluation/run_comparison.py) holds the outcome and comparability rules. Run `--help`
-on any command for all options.
+with a reference run with `--compare-to <run-uuid> --comparison-path <path>`, exiting with 6 when the run succeeds but
+its comparison fails. A comparison reports each metric's regression rate and net improvement and lists the regressed
+questions; [`run_comparison.py`](syllo_eval/evaluation/run_comparison.py) holds the outcome and comparability rules.
+Run `--help` on any command for all options.
 
 ### HTTP API
 
