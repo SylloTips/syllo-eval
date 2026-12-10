@@ -42,10 +42,6 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.latency import (
   EndToEndLatencyMetric,
   LatencySlaComplianceMetric,
 )
-from syllo_eval.evaluation.metrics.implementations.enterprise.latency import (
-  EndToEndLatencyMetric,
-  LatencySlaComplianceMetric,
-)
 from syllo_eval.evaluation.metrics.implementations.enterprise.policy_compliance import (
   PolicyComplianceAbsoluteJudgeMetric,
   PolicyComplianceCriticalViolationJudgeMetric,
@@ -160,7 +156,6 @@ def _is_available(
   metric_class: type[EvaluationMetric],
   llm_judge_enabled: bool,
   claim_extractor_enabled: bool,
-  latency_sla_enabled: bool,
   latency_sla_enabled: bool,
 ) -> bool:
   if metric_class.requires_judge_client and not llm_judge_enabled:
