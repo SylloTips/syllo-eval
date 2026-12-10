@@ -128,9 +128,9 @@ class AnswerConsistencyTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(len(judge.requests), 1)
 
   async def test_the_question_comes_from_the_first_run_that_records_one(self) -> None:
-    judge = Judge(_verdict(True), _verdict(True), _verdict(True))
+    judge = Judge(_verdict(True))
     metric = AnswerConsistencyJudgeMetric(judge_client=judge)
-    runs = [_run('t1', 'A', request=None), _run('t2', 'A', request='  '), _run('t3', 'A', request='Which plan?')]
+    runs = [_run('t1', 'A', request=None), _run('t2', 'A', request='  '), _run('t3', None, request='Which plan?')]
 
     await metric.compute(runs, {})
     await AnswerConsistencyJudgeMetric(judge_client=(no_question := Judge(_verdict(True)))).compute(

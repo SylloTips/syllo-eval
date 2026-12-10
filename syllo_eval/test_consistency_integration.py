@@ -70,8 +70,6 @@ class ConsistencyEvaluationDatabaseTest(unittest.IsolatedAsyncioTestCase):
     self.trace_ids: list[str] = []
     self.agent_ids: set[UUID] = set()
     async with UnitOfWork(self.db_manager) as uow:
-      self.metrics_before = {metric.name for metric in await uow.metrics.list_all()}
-      self.span_types_before = {span_type.name for span_type in await uow.span_types.list_all()}
       self.dataset = await uow.datasets.create(Dataset(id=uuid4(), name=f'consistency_dataset_{suffix}'))
       self.samples = [
         await uow.samples.create(
@@ -98,10 +96,6 @@ class ConsistencyEvaluationDatabaseTest(unittest.IsolatedAsyncioTestCase):
         await uow.agents.delete(agent_id)
       for trace_id in self.trace_ids:
         await uow.traces.delete(trace_id)
-      for metric in {metric.name for metric in await uow.metrics.list_all()} - self.metrics_before:
-        await uow.metrics.delete(metric)
-      for span_type in {span_type.name for span_type in await uow.span_types.list_all()} - self.span_types_before:
-        await uow.span_types.delete(span_type)
     await self.db_manager.close_async()
 
   async def _import_run(self, run_index: int, answers: dict[int, str]) -> EvaluationRun:
@@ -210,7 +204,7 @@ class ConsistencyEvaluationDatabaseTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(report.summary.token_usage.agent.sources_total, 0)
 
     repeat = await (await self.service.repeat_evaluation(source_run_id=runs[0].id)).execute()
-    with self.assertRaisesRegex(RunSelectionError, 'share trace'):
+    with self.assertRaisesRegex(RunSelectionError, 'is a repeat of run'):
       await self.service.evaluate_consistency(run_ids=[runs[0].id, repeat.id])
     with self.assertRaisesRegex(RepeatNotAllowedError, 'consistency evaluation'):
       await self.service.repeat_evaluation(source_run_id=consistency.id)

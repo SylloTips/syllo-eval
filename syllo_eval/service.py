@@ -193,6 +193,11 @@ def _check_comparable_runs(runs: Sequence[EvaluationRun]) -> None:
   for run in runs:
     if run.status == EvaluationStatus.RUNNING:
       raise ConsistencyNotAllowedError(f'Run {run.id} is still running.')
+    if run.source_run_id is not None:
+      raise RunSelectionError(
+        f'Run {run.id} is a repeat of run {run.source_run_id} and reuses its traces: compare runs that stored traces '
+        'of their own.'
+      )
   if len({run.agent_id for run in runs}) > 1:
     raise RunSelectionError(
       'The runs evaluate different agent versions: compare runs of one agent name and version tag.'
@@ -208,7 +213,7 @@ def _plan_comparison(
 ) -> tuple[list[UUID], dict[UUID, list[str]]]:
   """The samples that any of the runs planned, and the traces that the runs stored for each sample, in run order.
 
-  A repeat stores no trace of its own: it reuses the traces of its source run, so it cannot be compared with it.
+  Runs that share a trace did not both store it, so they cannot be compared.
   """
   planned_sample_ids: dict[UUID, None] = {}
   compared_trace_ids: dict[UUID, list[str]] = {}
@@ -225,8 +230,8 @@ def _plan_comparison(
       owner_run_id = run_ids_by_trace_id.setdefault(run_sample.trace_id, run.id)
       if owner_run_id != run.id:
         raise RunSelectionError(
-          f'Runs {owner_run_id} and {run.id} share trace {run_sample.trace_id}: a repeat reuses the traces of its '
-          'source run, so compare runs that stored traces of their own.'
+          f'Runs {owner_run_id} and {run.id} share trace {run_sample.trace_id}: compare runs that stored traces of '
+          'their own.'
         )
       compared_trace_ids.setdefault(run_sample.sample_id, []).append(run_sample.trace_id)
   return list(planned_sample_ids), compared_trace_ids

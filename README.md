@@ -530,7 +530,7 @@ of each pair and whether they are equivalent; `raw_output` adds the judge's reas
 an agent can be consistently wrong, so read it next to `answer_correctness_judge`.
 
 The runs to compare must have ended, evaluate one agent name and version tag on one dataset, and store traces of their
-own. A repeat stores none: it reuses the traces of its source run, so it cannot be compared with that run. The evaluation
+own. A repeat stores none: it reuses the traces of its source run, so select that run instead. The evaluation
 plans every sample that any of the runs planned, and compares the answers of the `agent_root` spans of the traces that
 the runs stored for the sample. A sample is skipped when fewer than two runs stored a trace for it, or fewer than two
 traces record an answer. An answer that a trace records as empty is still compared. A sample is also skipped when a

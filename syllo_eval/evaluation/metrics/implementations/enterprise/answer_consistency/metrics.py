@@ -74,7 +74,7 @@ class AnswerConsistencyJudgeMetric(SpanGroupEvaluationMetric):
 
     pairs = list(combinations(answered, 2))
     system_prompt = self.build_system_prompt()
-    request = _request(answered)
+    request = _request(spans)
     responses, failure = await judge_batch(
       self._judge_client.judge(
         LlmJudgeRequest(

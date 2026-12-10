@@ -662,7 +662,10 @@ class TestConsistencyEvaluation(unittest.IsolatedAsyncioTestCase):
     repeat = _stored_run(self.third.start_time, agent_id=self.agent.id, dataset_id=self.first.dataset_id)
     self.run_samples[failed_everywhere.id] = [_run_sample(failed_everywhere, self.s1, None)]
     self.run_samples[repeat.id] = [_run_sample(repeat, self.s1, 'trace-1a')]
-    runs = [self.first, self.second, other_version, other_dataset, running, failed_everywhere, repeat]
+    repeat_of_other = _stored_run(self.third.start_time, agent_id=self.agent.id, dataset_id=self.first.dataset_id)
+    repeat_of_other.source_run_id = uuid4()
+    self.run_samples[repeat_of_other.id] = [_run_sample(repeat_of_other, self.s1, 'trace-xa')]
+    runs = [self.first, self.second, other_version, other_dataset, running, failed_everywhere, repeat, repeat_of_other]
     cases = [
       ([self.first.id, self.first.id], RunSelectionError, 'Run ids must be distinct.'),
       ([self.first.id], RunSelectionError, 'Select at least two runs to compare.'),
@@ -676,6 +679,7 @@ class TestConsistencyEvaluation(unittest.IsolatedAsyncioTestCase):
         f'Run {failed_everywhere.id} has no stored traces to compare.',
       ),
       ([self.first.id, repeat.id], RunSelectionError, f'Runs {self.first.id} and {repeat.id} share trace trace-1a'),
+      ([self.first.id, repeat_of_other.id], RunSelectionError, f'Run {repeat_of_other.id} is a repeat of run'),
     ]
 
     with (

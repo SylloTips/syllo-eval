@@ -129,8 +129,6 @@ BUILTIN_METRICS: tuple[type[EvaluationMetric], ...] = (
   DisclosureViolationJudgeMetric,
   EndToEndLatencyMetric,
   LatencySlaComplianceMetric,
-  EndToEndLatencyMetric,
-  LatencySlaComplianceMetric,
 )
 
 # Metrics that compare the answers that several runs of one agent version gave to the same sample. Only a consistency
@@ -161,8 +159,6 @@ def _is_available(
   if metric_class.requires_judge_client and not llm_judge_enabled:
     return False
   if metric_class.requires_claim_extractor_client and not claim_extractor_enabled:
-    return False
-  if metric_class.requires_latency_sla and not latency_sla_enabled:
     return False
   if metric_class.requires_latency_sla and not latency_sla_enabled:
     return False
@@ -222,8 +218,6 @@ def build_available_metrics(
       dependencies['claim_extractor_client'] = claim_extractor_client
     if metric_class.accepts_target_span_types:
       dependencies['target_span_types'] = retrieval_span_types
-    if metric_class.requires_latency_sla:
-      dependencies['latency_sla_seconds'] = latency_sla_seconds
     if metric_class.requires_latency_sla:
       dependencies['latency_sla_seconds'] = latency_sla_seconds
     metrics.append(metric_class(**dependencies))
