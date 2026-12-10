@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.enterprise.access_and_disclosure import AccessViolationMetric
+from syllo_eval.evaluation.metrics.implementations.enterprise.latency import LatencySlaComplianceMetric
 from syllo_eval.evaluation.run_comparison import ComparisonNotAllowedError, MetricDefinition, RunData, compare_runs
 from syllo_eval.model import (
   Agent,
@@ -105,7 +106,7 @@ class RunComparisonTest(unittest.TestCase):
         q[8]: correct,
       },
       planned=q,
-      metrics=[*METRICS, 'unknown', 'reference_only'],
+      metrics=[*METRICS, 'unknown', 'latency_sla_compliance', 'reference_only'],
     )
     candidate = _run_data(
       {
@@ -117,10 +118,11 @@ class RunComparisonTest(unittest.TestCase):
         **dict.fromkeys(q[5:8], correct),
       },
       planned=q[:8],
-      metrics=[*METRICS, 'unknown'],
+      metrics=[*METRICS, 'unknown', 'latency_sla_compliance'],
     )
+    custom_metric = LatencySlaComplianceMetric(latency_sla_seconds=5.0)
 
-    comparison = compare_runs(reference, candidate, METRICS)
+    comparison = compare_runs(reference, candidate, {**METRICS, 'latency_sla_compliance': custom_metric})
 
     correctness, violation = comparison.metrics
     self.assertEqual((correctness.wins, correctness.losses, correctness.ties), (1, 2, 2))
@@ -136,7 +138,12 @@ class RunComparisonTest(unittest.TestCase):
     self.assertIsNone(comparison.per_question[7].reference.evaluation_run_sample_id)
     self.assertEqual(comparison.questions.model_dump(), {'paired': 8, 'reference_only': 1, 'candidate_only': 0})
     self.assertEqual(
-      comparison.metrics_not_compared, {'reference_only': 'only_in_reference', 'unknown': 'unknown_metric'}
+      comparison.metrics_not_compared,
+      {
+        'reference_only': 'only_in_reference',
+        'unknown': 'unknown_metric',
+        'latency_sla_compliance': 'unrecorded_settings',
+      },
     )
 
   def test_rates_are_null_without_decided_questions(self) -> None:

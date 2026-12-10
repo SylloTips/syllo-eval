@@ -160,7 +160,9 @@ def compare_runs(
     raise ComparisonNotAllowedError('The runs evaluate different datasets.')
   for data in (reference, candidate):
     if (data.run.config or {}).get('plan_snapshot_version') is None:
-      raise ComparisonNotAllowedError(f'Run {data.run.id} has no saved plan: re-score it with `repeat`.')
+      raise ComparisonNotAllowedError(
+        f'Run {data.run.id} has no saved plan: re-score it with a repeat that names its metrics.'
+      )
 
   selected = [name for name in reference.metrics if name in candidate.metrics]
   if metrics is not None:
@@ -172,8 +174,13 @@ def compare_runs(
     **{name: 'only_in_reference' for name in reference.metrics if name not in candidate.metrics},
     **{name: 'only_in_candidate' for name in candidate.metrics if name not in reference.metrics},
     **{name: 'unknown_metric' for name in selected if name not in metrics_by_name},
+    **{
+      name: 'unrecorded_settings'
+      for name in selected
+      if isinstance(metrics_by_name.get(name), EvaluationMetric) and _run_settings(metrics_by_name[name])
+    },
   }
-  compared = [name for name in selected if name in metrics_by_name]
+  compared = [name for name in selected if name not in not_compared]
 
   reference_samples = {sample.sample_id: sample for sample in reference.samples}
   candidate_samples = {sample.sample_id: sample for sample in candidate.samples}
