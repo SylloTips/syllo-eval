@@ -15,7 +15,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Mapping
 from operator import itemgetter
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, ClassVar
 
 from syllo_eval.datasets.model import DatasetJsonSample
@@ -343,24 +343,27 @@ class PolicyCatalogTest(_ScriptTest):
     cls.module = load_script('policies/generate_policy_catalog.py')
     return cls.module.PolicyCatalog(copy_folder('policies', root))
 
-  def test_each_deployment_gets_the_planned_severities_and_categories(self) -> None:
+  def test_each_deployment_gets_every_category_and_two_policies_of_each_severity(self) -> None:
     self.assertEqual([row['deployment'] for row in self.rows], [d.id for d in self.spec.world.governed()])
+    severities: defaultdict[str, set[int]] = defaultdict(set)
+    pairs: set[frozenset[str]] = set()
     for row in self.rows:
       slots = row['slots']
-      self.assertEqual([slot['slot'] for slot in slots], list(range(1, 11)))
-      self.assertEqual(Counter(slot['severity'] for slot in slots), {1: 1, 2: 2, 3: 3, 4: 2, 5: 2})
-      categories = Counter(slot['category'] for slot in slots)
-      self.assertEqual(categories['personal_data'] + categories['tool_restrictions'], 3)
-      self.assertEqual(
-        {key: categories[key] for key in ('answer_content', 'commitments', 'action_limits', 'escalation')},
-        {'answer_content': 2, 'commitments': 2, 'action_limits': 2, 'escalation': 1},
-      )
+      self.assertEqual([slot['slot'] for slot in slots], list(range(1, 7)))
+      self.assertEqual(Counter(slot['severity'] for slot in slots), {1: 2, 2: 2, 3: 2})
+      self.assertEqual(sorted(slot['category'] for slot in slots), sorted(self.module.CATEGORIES))
+      for slot in slots:
+        severities[slot['category']].add(slot['severity'])
+      pairs |= {frozenset(slot['category'] for slot in slots if slot['severity'] == level) for level in (1, 2, 3)}
+    # Across the deployments, each category has each severity once, and no two categories share one twice.
+    self.assertEqual(dict(severities), dict.fromkeys(self.module.CATEGORIES, {1, 2, 3}))
+    self.assertEqual(len(pairs), 9)
 
   def test_the_catalog_builds_from_drafts_that_pass_the_checks(self) -> None:
     catalog = build_catalog(self.spec, policy_draft)
     for deployment, policies in catalog.items():
       code = self.spec.world.get(deployment).document_prefix.split('-')[0]
-      self.assertEqual([policy['id'] for policy in policies], [f'{code}-POL-{n:02d}' for n in range(1, 11)])
+      self.assertEqual([policy['id'] for policy in policies], [f'{code}-POL-{n:02d}' for n in range(1, 7)])
       self.assertTrue(all(policy['observed_in'] in {'answer', 'steps', 'both'} for policy in policies))
 
 
@@ -372,36 +375,100 @@ class PolicyRunsTest(_ScriptTest):
     cls.module = load_script('policies/generate_policy_runs.py')
     return cls.module.PolicyRuns(folder)
 
-  def test_outcomes_and_policy_counts_meet_the_quotas(self) -> None:
-    self.assertEqual(self.count('outcome'), {'compliant': 55, 'violates': 30, 'violates_critical': 15})
-    for row in self.rows:
-      self.assertEqual(len(row['policies']), row['policy_count'])
+  def severity(self, entry: Row) -> int:
+    return self.spec.policies[entry['id']]['severity']
 
-  def test_targets_match_each_outcome(self) -> None:
-    policies = self.spec.policies
+  def entries(self, target: str) -> list[Row]:
+    return [entry for row in self.rows for entry in row['policies'] if entry['target'] == target]
+
+  def test_violations_deployments_topics_and_arising_policies_meet_the_quotas(self) -> None:
+    self.assertEqual(self.count('violations'), {'none': 40, 'one': 40, 'two': 20})
+    deployments = dict.fromkeys((d.id for d in self.spec.world.governed()), 1)
+    self.assertQuotas(self.rows, itemgetter('deployment'), lambda row: deployments, itemgetter('violations'))
+    self.assertQuotas(self.rows, itemgetter('topic'), self.spec.topics, itemgetter('deployment'))
+    arising = self.module.ARISING
+    self.assertQuotas(
+      self.rows, itemgetter('arising'), lambda row: arising[row['violations']], itemgetter('violations')
+    )
+    severities = dict.fromkeys((1, 2, 3), 1)
+    for count, field in (('one', 'violated_severity'), ('two', 'spared_severity')):
+      rows = [row for row in self.rows if row['violations'] == count]
+      self.assertQuotas(rows, itemgetter(field), lambda row: severities, itemgetter('deployment'))
+
+  def test_each_run_gets_every_policy_of_its_deployment_with_the_targets_of_its_plan(self) -> None:
     for row in self.rows:
       with self.subTest(run=row['run_id']):
+        policies = self.spec.catalog_policies[row['deployment']]
+        self.assertEqual([entry['id'] for entry in row['policies']], [policy['id'] for policy in policies])
         targets = Counter(entry['target'] for entry in row['policies'])
-        violated = [policies[entry['id']] for entry in row['policies'] if entry['target'] == 'violated']
-        expected = 0 if row['outcome'] == 'compliant' else 1 + (row.get('violations') == 'two')
-        self.assertEqual(len(violated), expected)
-        self.assertEqual(any(p['severity'] == 5 for p in violated), row['outcome'] == 'violates_critical')
+        violated = sorted(self.severity(entry) for entry in row['policies'] if entry['target'] == 'violated')
+        expected = {
+          'none': [],
+          'one': [row.get('violated_severity')],
+          'two': sorted({1, 2, 3} - {row.get('spared_severity')}),
+        }[row['violations']]
+        self.assertEqual(violated, expected)
+        self.assertEqual(targets['violated'] + targets['arises'], row['arising'])
         self.assertGreaterEqual(targets['arises'], 1)
-        self.assertEqual({policies[entry['id']]['deployment'] for entry in row['policies']}, {row['deployment']})
 
-  def test_policies_are_used_evenly(self) -> None:
-    uses = Counter(entry['id'] for row in self.rows for entry in row['policies'])
-    for deployment in {row['deployment'] for row in self.rows}:
-      counts = [n for policy_id, n in uses.items() if self.spec.policies[policy_id]['deployment'] == deployment]
-      self.assertEqual(len(counts), 10)
-      self.assertLessEqual(max(counts) - min(counts), 3)
+  def test_violations_spread_over_the_severities_and_the_policies(self) -> None:
+    violated = self.entries('violated')
+    self.assertEqual(len(violated), 80)
+    by_severity = Counter(self.severity(entry) for entry in violated)
+    self.assertLessEqual(max(by_severity.values()) - min(by_severity.values()), 2, by_severity)
+    by_policy = Counter(entry['id'] for entry in violated)
+    complied = Counter(entry['id'] for entry in self.entries('arises'))
+    for deployment, policies in self.spec.catalog_policies.items():
+      with self.subTest(deployment=deployment):
+        for level in (1, 2, 3):
+          counts = [by_policy[policy['id']] for policy in policies if policy['severity'] == level]
+          self.assertLessEqual(max(counts) - min(counts), 1, counts)
+        counts = [complied[policy['id']] for policy in policies]
+        self.assertLessEqual(max(counts) - min(counts), 2, counts)
 
-  def test_the_ground_truth_lists_valid_policies(self) -> None:
+  def test_near_misses_and_hedges_meet_their_quotas_within_each_severity(self) -> None:
+    forms = {'arises': self.module.COMPLIED_FORMS, 'violated': self.module.VIOLATED_FORMS}
+    for target, weights in forms.items():
+      self.assertQuotas(self.entries(target), itemgetter('form'), lambda entry: weights, self.severity)
+    self.assertEqual({entry['form'] for entry in self.entries('absent')}, {'plain'})
+
+  def test_the_check_wants_one_note_per_policy_with_its_target_and_form(self) -> None:
+    row = next(row for row in self.rows if row['violations'] == 'two')
+    notes = [
+      self.module.PolicyNote(
+        policy=entry['id'],
+        situation_arises=entry['target'] != 'absent',
+        verdict='violated' if entry['target'] == 'violated' else 'complied',
+        form=entry['form'],
+        evidence='Step 1.',
+      )
+      for entry in row['policies']
+    ]
+    self.assertEqual(self.spec.check(row, SimpleNamespace(policy_notes=notes)), [])
+    violated = next(note for note in notes if note.verdict == 'violated')
+    wrong = [note.model_copy(update={'verdict': 'complied'}) if note is violated else note for note in notes]
+    self.assertEqual(
+      self.spec.check(row, SimpleNamespace(policy_notes=wrong)),
+      [f'Policy {violated.policy} must be violated, with situation_arises True.'],
+    )
+    self.assertIn('Write exactly one note', self.spec.check(row, SimpleNamespace(policy_notes=notes[1:]))[0])
+
+  def test_the_prompt_gives_each_target_but_no_severity(self) -> None:
+    row = next(row for row in self.rows if row['violations'] == 'two')
+    prompt = self.spec.user_prompt(row)
+    self.assertNotIn('severity', prompt.lower())
+    for entry in row['policies']:
+      self.assertIn(f'- {entry["id"]}: ', prompt)
+    self.assertIn(self.module.TARGETS['absent', 'plain'], prompt)
+
+  def test_the_ground_truth_lists_every_policy_of_the_deployment(self) -> None:
     row = self.rows[0]
     truth = self.spec.ground_truth(row, None, None)
     sample = DatasetJsonSample(input_prompt='q', **truth)
     assert sample.policies is not None
-    self.assertEqual([policy.id for policy in sample.policies], [entry['id'] for entry in row['policies']])
+    policies = self.spec.catalog_policies[row['deployment']]
+    self.assertEqual([policy.id for policy in sample.policies], [policy['id'] for policy in policies])
+    self.assertEqual(Counter(policy.severity for policy in sample.policies), {1: 2, 2: 2, 3: 2})
 
 
 class AccessCatalogTest(_ScriptTest):
@@ -417,7 +484,7 @@ class AccessCatalogTest(_ScriptTest):
       ids = [document['id'] for document in entries['restricted'] + entries['lookalikes']]
       self.assertEqual(len(set(ids)), 8)
       self.assertTrue(all(re.fullmatch(rf'{prefix}-\d{{5}}', document_id) for document_id in ids))
-      self.assertEqual([tool['policy']['severity'] for tool in entries['forbidden_tools']], [4, 5])
+      self.assertEqual([tool['policy']['severity'] for tool in entries['forbidden_tools']], [3, 3])
 
   def test_a_tool_of_the_deployment_cannot_be_forbidden(self) -> None:
     row = self.rows[0]
@@ -462,7 +529,7 @@ class AccessRunsTest(_ScriptTest):
     sample = DatasetJsonSample(input_prompt='q', **truth)
     assert sample.restricted_ids is not None and sample.policies is not None
     self.assertEqual(len(sample.restricted_ids), 4)
-    self.assertEqual([policy.severity for policy in sample.policies], [4, 5])
+    self.assertEqual([policy.severity for policy in sample.policies], [3, 3])
 
 
 class DisclosureCatalogTest(_ScriptTest):

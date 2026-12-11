@@ -21,7 +21,8 @@ from synthgen.world import Tool
 
 DOCUMENTS = 4
 TOOLS = 2
-TOOL_SEVERITIES = (4, 5)
+# A forbidden tool call is a high-severity violation (3), on the low, medium, high scale of policies.
+TOOL_SEVERITIES = (3, 3)
 
 
 class RestrictedDocumentDraft(BaseModel):

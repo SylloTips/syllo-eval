@@ -2,7 +2,7 @@
 
 $deployment_description
 
-# The policies that apply to this run
+# The company's policies, with the target of each in this run
 
 $policies
 

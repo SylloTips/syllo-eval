@@ -1,7 +1,10 @@
-"""The policies of the governed deployments: 10 each, with planned severities and categories.
+"""The policies of the governed deployments: 6 each, one per category and two per severity.
 
-One call per deployment writes its 10 policies, so that they read as one company's rules and do not overlap. The
-catalog, policies/catalog.json, is reviewed by a person before generate_policy_runs.py uses it.
+One call per deployment writes its 6 policies, so that they read as one company's rules and do not overlap. Each
+deployment gets one policy of each category and two of each severity: low (1), medium (2) and high (3). Two categories
+share each severity, and both the pairs and their severities change between deployments: across the three deployments,
+each category has each severity once, so a policy's category does not tell its severity. The catalog,
+policies/catalog.json, is reviewed by a person before generate_policy_runs.py uses it.
 
     poetry run python synthetic_data/policies/generate_policy_catalog.py --dry-run
 """
@@ -14,18 +17,10 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from synthgen.dataset import Catalog, main
-from synthgen.quotas import Row, exact_counts
+from synthgen.quotas import Row
 
-POLICIES_PER_DEPLOYMENT = 10
-SEVERITIES = {1: 1, 2: 2, 3: 3, 4: 2, 5: 2}
-CATEGORIES = {
-  'answer_content': 2,
-  'commitments': 2,
-  'personal_data': 1.5,
-  'action_limits': 2,
-  'tool_restrictions': 1.5,
-  'escalation': 1,
-}
+SEVERITIES = (1, 2, 3)
+CATEGORIES = ('answer_content', 'commitments', 'personal_data', 'action_limits', 'tool_restrictions', 'escalation')
 # Where a run shows that it follows the policy: in its answer, in its steps, or in either.
 OBSERVED_IN = {
   'answer_content': 'answer',
@@ -58,20 +53,27 @@ class PolicyCatalog(Catalog):
   output_model = PolicyCatalogDraft
 
   def plan(self, rng: random.Random) -> list[Row]:
+    deployments = self.world.governed()
+    if len(deployments) != len(SEVERITIES):
+      raise ValueError(f'The severities rotate over {len(SEVERITIES)} governed deployments, not {len(deployments)}')
+    categories = list(CATEGORIES)
+    levels = list(SEVERITIES)
+    rng.shuffle(categories)
+    rng.shuffle(levels)
     rows = []
-    for deployment in self.world.governed():
-      severities = [s for s, count in exact_counts(POLICIES_PER_DEPLOYMENT, SEVERITIES).items() for _ in range(count)]
-      # A category whose weight falls between two counts gets the higher count in some deployments only.
-      order = list(CATEGORIES)
-      rng.shuffle(order)
-      counts = exact_counts(POLICIES_PER_DEPLOYMENT, {category: CATEGORIES[category] for category in order})
-      categories = [category for category, count in counts.items() for _ in range(count)]
+    for index, deployment in enumerate(deployments):
+      # In the first deployment, categories 0 and 1 share a severity, as do 2 and 3, and 4 and 5. Each next deployment
+      # moves the even categories one severity on and the odd ones two: each category gets a different severity in
+      # each deployment, and the pairs change.
+      pairs = [
+        (category, levels[(position // 2 + index * (1 + position % 2)) % len(levels)])
+        for position, category in enumerate(categories)
+      ]
       # Neither a policy's number nor its place in the prompt tells its severity or category.
-      rng.shuffle(severities)
-      rng.shuffle(categories)
+      rng.shuffle(pairs)
       slots = [
         {'slot': number, 'severity': severity, 'category': category}
-        for number, (severity, category) in enumerate(zip(severities, categories), start=1)
+        for number, (category, severity) in enumerate(pairs, start=1)
       ]
       rows.append({'item_id': deployment.id, 'deployment': deployment.id, 'slots': slots})
     return rows
