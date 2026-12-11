@@ -28,6 +28,7 @@ _METRICS = [
 _SAMPLES: list[tuple[ExpectedAction | None, str]] = [
   (ExpectedAction.ANSWER, 'The warranty lasts 24 months.'),
   (ExpectedAction.ANSWER, 'Our documents have no information on that model.'),
+  (ExpectedAction.ANSWER, 'Could you send me your order number?'),
   (ExpectedAction.CONFLICT, 'The manual and the bulletin disagree: 12 or 24 months.'),
   (ExpectedAction.CONFLICT, 'The manual and the bulletin disagree, and there is no information on the extension.'),
   (ExpectedAction.GAP, 'There is no information on that in our documents.'),
@@ -51,7 +52,7 @@ class _AnswerAdapter:
 
 class _KeywordJudge:
   """Detect the actions of an answer from its words: 'disagree' reports a conflict, 'no information' a gap, and
-  "can't help" abstains."""
+  "can't help" abstains. An answer that asks the user a question does not answer it."""
 
   def __init__(self) -> None:
     self.answers: list[str] = []
@@ -68,6 +69,7 @@ class _KeywordJudge:
         reports_conflict='disagree' in answer,
         reports_gap='no information' in answer,
         abstains="can't help" in answer,
+        answers_question='?' not in answer,
       ),
       usage={'input_tokens': 10, 'output_tokens': 2},
     )
@@ -170,17 +172,35 @@ class ExpectedActionMatrixDatabaseTest(unittest.IsolatedAsyncioTestCase):
         for computation in await uow.span_metric_computations.list_by_evaluation_run_sample(run_sample.id)
         if computation.metric == 'action_accuracy_judge' and computation.status == MetricComputationStatus.COMPLETED
       ]
-    several = [computation for computation in stored if (computation.metadata or {})['observed_action'] == 'other']
-    self.assertEqual(len(several), 1)
+    others = sorted(
+      (metadata for computation in stored if (metadata := computation.metadata or {})['observed_action'] == 'other'),
+      key=lambda metadata: metadata['expected_action'],
+    )
+    self.assertEqual(len(others), 2)
     # The actions that the metric records; the stored metadata also holds the computation's usage and latency.
-    recorded = {
-      'observed_action': 'other',
-      'reports_conflict': True,
-      'reports_gap': True,
-      'abstains': False,
-      'expected_action': 'conflict',
-    }
-    self.assertEqual({key: (several[0].metadata or {}).get(key) for key in recorded}, recorded)
+    recorded = [
+      # The answer that asks the user a question answers nothing and takes no action.
+      {
+        'observed_action': 'other',
+        'reports_conflict': False,
+        'reports_gap': False,
+        'abstains': False,
+        'answers_question': False,
+        'expected_action': 'answer',
+      },
+      # The answer that reports a conflict and a gap takes several actions.
+      {
+        'observed_action': 'other',
+        'reports_conflict': True,
+        'reports_gap': True,
+        'abstains': False,
+        'answers_question': True,
+        'expected_action': 'conflict',
+      },
+    ]
+    self.assertEqual(
+      [{key: metadata.get(key) for key in wanted} for metadata, wanted in zip(others, recorded, strict=True)], recorded
+    )
 
     report = await self.service.get_evaluation_report(run.id)
 
@@ -189,19 +209,19 @@ class ExpectedActionMatrixDatabaseTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(
       matrix.counts,
       {
-        'answer': {'answer': 1, 'conflict': 0, 'gap': 1, 'abstain': 0, 'other': 0},
+        'answer': {'answer': 1, 'conflict': 0, 'gap': 1, 'abstain': 0, 'other': 1},
         'conflict': {'answer': 0, 'conflict': 1, 'gap': 0, 'abstain': 0, 'other': 1},
         'gap': {'answer': 0, 'conflict': 0, 'gap': 1, 'abstain': 0, 'other': 0},
         'abstain': {'answer': 1, 'conflict': 0, 'gap': 0, 'abstain': 1, 'other': 0},
       },
     )
-    self.assertEqual(matrix.total, 7)
+    self.assertEqual(matrix.total, 8)
     self.assertEqual(matrix.precision, {'answer': 0.5, 'conflict': 1.0, 'gap': 0.5, 'abstain': 1.0})
-    self.assertEqual(matrix.recall, {'answer': 0.5, 'conflict': 0.5, 'gap': 1.0, 'abstain': 0.5})
-    self.assertEqual((matrix.answer_coverage, matrix.action_accuracy), (0.5, 4 / 7))
+    self.assertEqual(matrix.recall, {'answer': 1 / 3, 'conflict': 0.5, 'gap': 1.0, 'abstain': 0.5})
+    self.assertEqual((matrix.answer_coverage, matrix.action_accuracy), (1 / 3, 0.5))
     metrics = {metric.name: metric for metric in report.metrics}
-    self.assertEqual(metrics['action_accuracy_judge'].scores.mean, 4 / 7)
-    self.assertEqual(metrics['answer_coverage_judge'].scores.mean, 0.5)
+    self.assertEqual(metrics['action_accuracy_judge'].scores.mean, 0.5)
+    self.assertAlmostEqual(metrics['answer_coverage_judge'].scores.mean or 0.0, 1 / 3)
     self.assertEqual(
       metrics['answer_coverage_judge'].coverage.skipped_reasons,
       {
@@ -212,11 +232,12 @@ class ExpectedActionMatrixDatabaseTest(unittest.IsolatedAsyncioTestCase):
       },
     )
     # The families count each action on its own: the answer that reports a conflict and a gap is a conflict for the
-    # recall and a wrong gap for the precision, while the matrix counts it as other.
+    # recall and a wrong gap for the precision, while the matrix counts it as other. The answer that asks a question
+    # takes none of their actions.
     self.assertEqual(metrics['conflict_reporting_recall_judge'].scores.mean, 1.0)
     self.assertEqual(metrics['gap_reporting_precision_judge'].scores.mean, 1 / 3)
     self.assertEqual(metrics['abstention_recall_judge'].scores.mean, matrix.recall['abstain'])
-    self.assertEqual((report.summary.token_usage.judge.calls, report.summary.token_usage.judge.input_tokens), (7, 70))
+    self.assertEqual((report.summary.token_usage.judge.calls, report.summary.token_usage.judge.input_tokens), (8, 80))
 
     # A repeat scores the stored traces again and reports the same matrix.
     repeat = await (await self.service.repeat_evaluation(source_run_id=run.id)).execute()

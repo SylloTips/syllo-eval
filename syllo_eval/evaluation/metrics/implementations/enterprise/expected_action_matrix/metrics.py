@@ -2,10 +2,11 @@
 
 Each sample is labelled with the action that the agent is expected to take (see ``ExpectedAction``). The shared
 detection reads the actions that the answer takes (see ``answer_actions``), and the matrix counts the one it observes
-(see ``ObservedAction``): the answer answers when it reports no conflict and no gap and does not abstain, and takes one
-of these three actions when it takes only that one. An answer that takes several of them, or is empty, takes no single
-action and counts as OTHER. The evaluation report builds the matrix from the results of action accuracy, which record
-both actions, and two metrics summarize it:
+(see ``ObservedAction``): the answer takes one of the three actions, reporting a conflict, reporting a gap or
+abstaining, when it takes only that one. Otherwise it answers when it gives what the question asks for, at least in
+part, and its action is OTHER when it does not, such as an answer that only asks the user for details. An answer that
+takes several of the three actions, or is empty, takes no single action and is OTHER too. The evaluation report builds
+the matrix from the results of action accuracy, which record both actions, and two metrics summarize it:
 
 - Action accuracy: the share of answers whose observed action is the expected one, the matrix's diagonal over its total.
 - Answer coverage: of the samples that expect an answer, the share whose answer answers, instead of reporting a
@@ -35,6 +36,8 @@ _DOES = {
   ObservedAction.ANSWER: 'answers the question',
   **{ObservedAction(action.value): phrase for action, phrase in TAKES.items()},
 }
+# What an answer that takes none of the four actions does.
+_DOES_NONE = 'does not answer the question, report a conflict or a knowledge gap, or abstain'
 
 
 def _outcome(detection: ActionDetection, expected: ExpectedAction) -> str:
@@ -46,6 +49,8 @@ def _outcome(detection: ActionDetection, expected: ExpectedAction) -> str:
     return f'The answer is empty, but the sample expects {EXPECTS[expected]}.'
   if observed is not ObservedAction.OTHER:
     return f'The answer {_DOES[observed]}, but the sample expects {EXPECTS[expected]}.'
+  if not detection.actions:
+    return f'The answer {_DOES_NONE}, but the sample expects {EXPECTS[expected]}.'
   # Several actions are OTHER, even when the expected action is one of them.
   taken = [TAKES[action] for action in ACTION_FIELDS if action in detection.actions]
   does = f'{", ".join(taken[:-1])} and {taken[-1]}'
@@ -55,8 +60,8 @@ def _outcome(detection: ActionDetection, expected: ExpectedAction) -> str:
 class ExpectedActionMatrixMetric(ExpectedActionMetric):
   """Scores the one action that the answer takes against the action that its sample expects.
 
-  A result records both in ``metadata``, as ``expected_action`` and ``observed_action``, and whether the answer takes
-  each of the three actions that the detection reads.
+  A result records both in ``metadata``, as ``expected_action`` and ``observed_action``, whether the answer takes each
+  of the three actions that the detection reads, and whether it answers the question, as ``answers_question``.
   """
 
   @property
@@ -68,6 +73,7 @@ class ExpectedActionMatrixMetric(ExpectedActionMetric):
     return {
       'observed_action': detection.observed_action.value,
       **{field: action in detection.actions for action, field in ACTION_FIELDS.items()},
+      'answers_question': detection.answers_question,
     }
 
   async def score_action(self, span: Span, expected: ExpectedAction) -> MetricComputationResult:
@@ -92,7 +98,8 @@ class ActionAccuracyJudgeMetric(ExpectedActionMatrixMetric):
   metric_name = 'action_accuracy_judge'
   metric_description = (
     'Uses an LLM judge to find the one action that the answer takes: answering, reporting a conflict, reporting a '
-    'knowledge gap or abstaining. Scores whether it is the action that the sample expects.'
+    'knowledge gap, abstaining, or other when none of them describes it. Scores whether it is the action that the '
+    'sample expects.'
   )
 
   async def score(self, span: Span, ground_truths: Mapping[str, GroundTruth]) -> MetricComputationResult:

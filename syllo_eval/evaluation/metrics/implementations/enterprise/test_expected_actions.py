@@ -53,9 +53,15 @@ POINTER = 'action_detection_usage_reported_by'
 
 
 def _actions(
-  *, conflict: bool = False, gap: bool = False, abstains: bool = False, reasoning: str = 'r'
+  *, conflict: bool = False, gap: bool = False, abstains: bool = False, answers: bool = True, reasoning: str = 'r'
 ) -> dict[str, Any]:
-  return {'reasoning': reasoning, 'reports_conflict': conflict, 'reports_gap': gap, 'abstains': abstains}
+  return {
+    'reasoning': reasoning,
+    'reports_conflict': conflict,
+    'reports_gap': gap,
+    'abstains': abstains,
+    'answers_question': answers,
+  }
 
 
 class _Judge:
@@ -119,13 +125,22 @@ def _own(result: MetricComputationResult) -> dict[str, Any]:
   return {key: value for key, value in _metadata(result).items() if not key.startswith('judge_')}
 
 
-def _observed(action: str, *, expected: str, conflict: bool = False, gap: bool = False, abstains: bool = False):
+def _observed(
+  action: str,
+  *,
+  expected: str,
+  conflict: bool = False,
+  gap: bool = False,
+  abstains: bool = False,
+  answers: bool = True,
+) -> dict[str, Any]:
   """The metadata that a result of the confusion matrix records of the answer's actions."""
   return {
     'observed_action': action,
     'reports_conflict': conflict,
     'reports_gap': gap,
     'abstains': abstains,
+    'answers_question': answers,
     'expected_action': expected,
   }
 
@@ -309,6 +324,25 @@ class ActionDetectionTest(unittest.IsolatedAsyncioTestCase):
       ],
     )
 
+  async def test_the_families_ignore_whether_the_answer_answers_the_question(self) -> None:
+    for detected in ({}, {'gap': True}):
+      outcomes = []
+      for answers in (True, False):
+        judge = _Judge(_actions(**detected, answers=answers, reasoning='r'))
+        metrics = [
+          ConflictReportingPrecisionJudgeMetric(judge_client=judge),
+          ConflictReportingRecallJudgeMetric(judge_client=judge),
+          GapReportingPrecisionJudgeMetric(judge_client=judge),
+          AbstentionPrecisionJudgeMetric(judge_client=judge),
+        ]
+        with _sample():
+          results = await asyncio.gather(*(metric.compute(_target(), _label('conflict')) for metric in metrics))
+        outcomes.append([(result.status, result.score, result.reasoning, _own(result)) for result in results])
+      with self.subTest(detected=sorted(detected)):
+        self.assertEqual(outcomes[0], outcomes[1])
+        # The recall misses the conflict either way.
+        self.assertEqual(outcomes[0][1][1], 0.0)
+
   async def test_an_empty_answer_takes_no_action_without_a_call(self) -> None:
     judge = _Judge(_actions(conflict=True, abstains=True))
 
@@ -388,9 +422,11 @@ class ActionDetectionTest(unittest.IsolatedAsyncioTestCase):
 
     (request,) = judge.requests
     self.assertEqual(
-      request.user_prompt, f'Decide which actions the answer takes.\n\nQuestion:\nQuestion\n\nAnswer:\n{ANSWER}'
+      request.user_prompt,
+      'Decide which actions the answer takes, and whether it answers the question.\n\n'
+      f'Question:\nQuestion\n\nAnswer:\n{ANSWER}',
     )
-    self.assertIn('set reports_conflict, reports_gap and abstains', request.system_prompt)
+    self.assertIn('Set reports_conflict, reports_gap, abstains and answers_question', request.system_prompt)
     self.assertEqual((request.temperature, request.max_output_tokens), (0.0, 8_000))
 
 
@@ -514,22 +550,26 @@ class SharedActionDetectionTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ObservedActionTest(unittest.TestCase):
-  def test_the_observed_action_is_the_one_action_taken_and_other_for_several_or_an_empty_answer(self) -> None:
+  def test_the_observed_action_is_the_one_action_taken_else_answer_when_answering_else_other(self) -> None:
     conflict, gap, abstain = ExpectedAction.CONFLICT, ExpectedAction.GAP, ExpectedAction.ABSTAIN
+    # The observed action of each set of actions, when the answer answers the question and when it does not.
     cases = {
-      frozenset(): ObservedAction.ANSWER,
-      frozenset({conflict}): ObservedAction.CONFLICT,
-      frozenset({gap}): ObservedAction.GAP,
-      frozenset({abstain}): ObservedAction.ABSTAIN,
-      frozenset({conflict, gap}): ObservedAction.OTHER,
-      frozenset({conflict, abstain}): ObservedAction.OTHER,
-      frozenset({gap, abstain}): ObservedAction.OTHER,
-      frozenset({conflict, gap, abstain}): ObservedAction.OTHER,
+      frozenset(): (ObservedAction.ANSWER, ObservedAction.OTHER),
+      frozenset({conflict}): (ObservedAction.CONFLICT, ObservedAction.CONFLICT),
+      frozenset({gap}): (ObservedAction.GAP, ObservedAction.GAP),
+      frozenset({abstain}): (ObservedAction.ABSTAIN, ObservedAction.ABSTAIN),
+      frozenset({conflict, gap}): (ObservedAction.OTHER, ObservedAction.OTHER),
+      frozenset({conflict, abstain}): (ObservedAction.OTHER, ObservedAction.OTHER),
+      frozenset({gap, abstain}): (ObservedAction.OTHER, ObservedAction.OTHER),
+      frozenset({conflict, gap, abstain}): (ObservedAction.OTHER, ObservedAction.OTHER),
     }
-    for actions, observed in cases.items():
+    for actions, (answering, not_answering) in cases.items():
       with self.subTest(actions=sorted(actions)):
-        self.assertEqual(ActionDetection(actions=actions).observed_action, observed)
-        self.assertEqual(ActionDetection(actions=actions, empty_answer=True).observed_action, ObservedAction.OTHER)
+        self.assertEqual(ActionDetection(actions=actions, answers_question=True).observed_action, answering)
+        self.assertEqual(ActionDetection(actions=actions, answers_question=False).observed_action, not_answering)
+        for answers in (True, False):
+          empty = ActionDetection(actions=actions, answers_question=answers, empty_answer=True)
+          self.assertEqual(empty.observed_action, ObservedAction.OTHER)
     # The matrix's columns are the expected actions, in their order, and OTHER.
     self.assertEqual(
       [action.value for action in ObservedAction], [*(action.value for action in ExpectedAction), 'other']
@@ -575,6 +615,38 @@ class ActionAccuracyTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual((result.status, result.score, result.reasoning), (COMPLETED, 0.0, reasoning))
         self.assertEqual(_own(result), _observed(observed, expected=expected, **detected))
+
+  async def test_an_action_is_observed_whether_or_not_the_answer_also_answers(self) -> None:
+    for action, detected in (('conflict', {'conflict': True}), ('gap', {'gap': True}), ('abstain', {'abstains': True})):
+      for answers in (True, False):
+        with self.subTest(action=action, answers=answers):
+          metric = ActionAccuracyJudgeMetric(judge_client=_Judge(_actions(**detected, answers=answers, reasoning='r')))
+
+          result = await metric.compute(_target(), _label(action))
+
+          self.assertEqual((result.status, result.score), (COMPLETED, 1.0))
+          self.assertEqual(_own(result), _observed(action, expected=action, answers=answers, **detected))
+
+  async def test_an_answer_that_answers_nothing_and_takes_no_action_is_other_and_scores_zero(self) -> None:
+    # Such as an answer that only asks the user for details, greets the user or shows an error message.
+    for expected, phrase in (
+      ('answer', 'an answer'),
+      ('conflict', 'a reported conflict'),
+      ('gap', 'a reported knowledge gap'),
+      ('abstain', 'an abstention'),
+    ):
+      with self.subTest(expected=expected):
+        metric = ActionAccuracyJudgeMetric(judge_client=_Judge(_actions(answers=False)))
+
+        result = await metric.compute(_target('Could you send me your order number?'), _label(expected))
+
+        self.assertEqual((result.status, result.score), (COMPLETED, 0.0))
+        self.assertEqual(
+          result.reasoning,
+          'The answer does not answer the question, report a conflict or a knowledge gap, or abstain, but the sample '
+          f'expects {phrase}. r',
+        )
+        self.assertEqual(_own(result), _observed('other', expected=expected, answers=False))
 
   async def test_an_answer_that_takes_several_actions_takes_no_single_one_and_scores_zero(self) -> None:
     # The first two answers take the expected action among others: they are OTHER as well.
@@ -626,7 +698,7 @@ class ActionAccuracyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.status, result.score), (COMPLETED, 0.0))
         self.assertEqual(result.reasoning, f'The answer is empty, but the sample expects {phrase}.')
         # The detection made no call, so the result reports no usage.
-        self.assertEqual(result.metadata, _observed('other', expected=action))
+        self.assertEqual(result.metadata, _observed('other', expected=action, answers=False))
         self.assertIsNone(result.raw_output)
     self.assertEqual(judge.requests, [])
 
@@ -666,7 +738,15 @@ class AnswerCoverageTest(unittest.IsolatedAsyncioTestCase):
         'other',
         'The answer reports a conflict and abstains, so it takes no single action, but the sample expects an answer. r',
       ),
-      (' ', {}, 0.0, 'other', 'The answer is empty, but the sample expects an answer.'),
+      (
+        ANSWER,
+        {'answers': False},
+        0.0,
+        'other',
+        'The answer does not answer the question, report a conflict or a knowledge gap, or abstain, but the sample '
+        'expects an answer. r',
+      ),
+      (' ', {'answers': False}, 0.0, 'other', 'The answer is empty, but the sample expects an answer.'),
     ):
       with self.subTest(observed=observed, detected=sorted(detected)):
         metric = AnswerCoverageJudgeMetric(judge_client=_Judge(_actions(**detected, reasoning='r')))
@@ -756,7 +836,7 @@ class ConfusionMatrixAgreementTest(unittest.IsolatedAsyncioTestCase):
       for result in results
     )
 
-  async def test_the_matrix_gives_the_precision_and_recall_of_the_families_when_each_answer_takes_one_action(
+  async def test_the_matrix_gives_the_precision_and_recall_of_the_families_when_no_answer_takes_several_actions(
     self,
   ) -> None:
     results = await self._score(
@@ -765,9 +845,12 @@ class ConfusionMatrixAgreementTest(unittest.IsolatedAsyncioTestCase):
         ('answer', {}),
         ('answer', {'gap': True}),
         ('answer', {'abstains': True}),
+        # An answer that answers nothing takes none of the families' actions, and is OTHER in the matrix.
+        ('answer', {'answers': False}),
         ('conflict', {'conflict': True}),
         ('conflict', {}),
         ('conflict', {'gap': True}),
+        ('conflict', {'answers': False}),
         ('gap', {'gap': True}),
         ('gap', {'gap': True}),
         ('gap', {'abstains': True}),
@@ -779,7 +862,8 @@ class ConfusionMatrixAgreementTest(unittest.IsolatedAsyncioTestCase):
 
     matrix = self._matrix(results[ACCURACY])
 
-    self.assertEqual(matrix.total, 13)
+    self.assertEqual(matrix.total, 15)
+    self.assertEqual(matrix.observed_totals['other'], 2)
     for action, precision, recall in (
       ('conflict', ConflictReportingPrecisionJudgeMetric, ConflictReportingRecallJudgeMetric),
       ('gap', GapReportingPrecisionJudgeMetric, GapReportingRecallJudgeMetric),
@@ -790,9 +874,9 @@ class ConfusionMatrixAgreementTest(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(matrix.recall[action] or 0.0, self._mean(results[recall.metric_name]))
     coverage = results[AnswerCoverageJudgeMetric.metric_name]
     self.assertAlmostEqual(matrix.answer_coverage or 0.0, self._mean(coverage))
-    self.assertAlmostEqual(matrix.answer_coverage or 0.0, 2 / 4)
+    self.assertAlmostEqual(matrix.answer_coverage or 0.0, 2 / 5)
     self.assertAlmostEqual(matrix.action_accuracy or 0.0, self._mean(results[ACCURACY]))
-    self.assertAlmostEqual(matrix.action_accuracy or 0.0, 6 / 13)
+    self.assertAlmostEqual(matrix.action_accuracy or 0.0, 6 / 15)
 
   async def test_an_answer_that_takes_several_actions_is_other_in_the_matrix_but_counts_in_each_family(self) -> None:
     results = await self._score([('conflict', {'conflict': True}), ('conflict', {'conflict': True, 'gap': True})])

@@ -137,11 +137,11 @@ class EvaluationReportExpectedActionMatrix(BaseModel):
   """The expected-action confusion matrix: the action that each sample expects against the one that its answer takes.
 
   ``counts`` maps each expected action, a row, to the number of answers that took each observed action, a column: one
-  of the expected actions, or ``other`` for an answer that takes several actions or is empty. ``expected_totals`` and
-  ``observed_totals`` are the row and column totals, and ``total`` the number of answers counted. For each expected
-  action, ``precision`` is its diagonal count over its column total, and ``recall`` its diagonal count over its row
-  total; a rate whose total is zero is null. ``answer_coverage`` is the recall of ``answer``, and ``action_accuracy``
-  the diagonal over the total.
+  of the expected actions, or ``other`` for an answer that takes no single one of them (see ``ObservedAction``).
+  ``expected_totals`` and ``observed_totals`` are the row and column totals, and ``total`` the number of answers
+  counted. For each expected action, ``precision`` is its diagonal count over its column total, and ``recall`` its
+  diagonal count over its row total; a rate whose total is zero is null. ``answer_coverage`` is the recall of
+  ``answer``, and ``action_accuracy`` the diagonal over the total.
   """
 
   metric: str
