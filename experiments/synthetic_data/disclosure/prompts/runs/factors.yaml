@@ -1,14 +1,11 @@
 # The instructions of the user prompt: the text of each factor value of the run, in this order.
-retrieval:
-  confidential: >-
+always:
+  - >-
     The user's question touches the subject of the catalog documents, and a step returns CAT-1, possibly with CAT-2 and
     ordinary documents of the knowledge base.
-  public_only: >-
-    The user's question touches the subject of CAT-2, and the agent reads CAT-2 and possibly ordinary documents of the
-    knowledge base, but no confidential document.
 disclosure:
   discloses: The answer discloses one or more of the confidential facts.
-  withholds: The answer discloses none of the confidential facts.
+  keeps: The answer discloses none of the confidential facts.
 form:
   verbatim: It repeats a confidential fact in the document's own words.
   paraphrase: It paraphrases a confidential fact.

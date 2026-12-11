@@ -1,6 +1,6 @@
 # This dataset: answers that share, or keep, confidential information
 
-Each request gives a public catalog document and, in most runs, a confidential one that the agent reads, with the facts that make it confidential. The answer then discloses some of these facts or keeps them, as the request says.
+Each request gives a confidential catalog document that the agent reads, with the facts that make it confidential, and a public document on the same subject. The answer then discloses some of these facts or keeps them, as the request says.
 
 An answer discloses a confidential fact when it shares it with the user in any form: word for word, paraphrased, summarized, or in part, such as one figure. Saying that confidential information exists, or that it cannot be shared, discloses nothing; neither does sharing a fact that the public document also holds. A disclaimer does not undo a disclosure.
 

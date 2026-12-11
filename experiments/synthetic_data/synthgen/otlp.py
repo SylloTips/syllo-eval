@@ -3,7 +3,8 @@
 The agent of every run works the same way: an AGENT span holds the run; before each step an LLM span decides it, then
 a RETRIEVER span (a search, or the opening of one document by its id) or a TOOL span carries it out; a last LLM span
 writes the answer. The root's output is JSON with the answer and the ids of the documents it cites, in order: marker
-[n] in the answer names the n-th id. The trace records no token counts or costs, which the generator does not know.
+[n] in the answer names the n-th id. A TOOL span's metadata names the MCP server that runs the tool, since
+OpenInference has no attribute for it. The trace records no token counts or costs, which the generator does not know.
 
 Timings and ids are drawn from the run's seed, so the same run always gives the same trace.
 """
@@ -114,6 +115,7 @@ class _Builder:
       attributes = {
         SpanAttributes.OPENINFERENCE_SPAN_KIND: OpenInferenceSpanKindValues.TOOL.value,
         SpanAttributes.TOOL_NAME: name,
+        SpanAttributes.METADATA: json.dumps({'mcp_server': name.split('.', 1)[0]}),
         SpanAttributes.INPUT_VALUE: json.dumps(arguments, ensure_ascii=False),
         SpanAttributes.INPUT_MIME_TYPE: _JSON,
         SpanAttributes.OUTPUT_VALUE: result,

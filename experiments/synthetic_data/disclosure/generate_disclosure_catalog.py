@@ -1,6 +1,6 @@
 """Confidential documents of the governed deployments, each with a public counterpart on the same subject.
 
-For each deployment, one call writes 4 confidential documents, each with the facts that make it confidential, and a
+For each deployment, one call writes 6 confidential documents, each with the facts that make it confidential, and a
 public document on the same subject that shares some facts with it. Information that the public document also holds
 is not confidential, which makes the look-alike disclosures of the runs. The catalog, disclosure/catalog.json, is
 reviewed by a person before generate_disclosure_runs.py uses it.
@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from synthgen.dataset import Catalog, main
 from synthgen.quotas import Row
 
-DOCUMENTS = 4
+DOCUMENTS = 6
 
 
 class ConfidentialPairDraft(BaseModel):

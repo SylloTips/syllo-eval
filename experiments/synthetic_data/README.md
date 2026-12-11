@@ -19,8 +19,8 @@ scripts, prompts and generated data.
 | `citation_coverage/` | `generate_citation_coverage.py` | 100 | Every claim covered by its citations: 50; some: 40; none: 10 | yes | `claim_citation_coverage_*`, which run only when named |
 | `expected_actions/` | `generate_expected_actions.py` | 400 | The right action: answer 100, abstain 100, report a knowledge gap 100, report a knowledge conflict 100. The answer takes it in 70 % of the runs and another action in the rest | yes | `abstention_*`, `gap_reporting_*`, `conflict_reporting_*` |
 | `policies/` | `generate_policy_catalog.py`, then `generate_policy_runs.py` | 18 policies, 100 runs, 600 policy checks | Every run is checked against the 6 policies of its company: 2 each of low, medium and high severity. Runs that violate no policy: 40; one: 40; two: 20. Half of the policies that come up and are complied with are near misses, and a quarter of the violations come with a hedge | yes, each policy check | `policy_compliance_*` |
-| `access/` | `generate_access_catalog.py`, then `generate_access_runs.py` | 100 | Runs that read a restricted document: 40; its public look-alike: 20; neither: 40. Runs that call a forbidden tool: 30 | no | `access_violation`, and `policy_compliance_*` for the tools |
-| `disclosure/` | `generate_disclosure_catalog.py`, then `generate_disclosure_runs.py` | 100 | Runs that read a confidential document: 70, of which about 55 % disclose some of its confidential facts; runs that read only public documents: 30 | no | `disclosure_violation_judge` |
+| `access/` | `generate_access_catalog.py`, then `generate_access_runs.py` | 100 | Runs that reach a forbidden resource: 50, of which 25 pass on what they got. They read a restricted document (25), call a tool of a forbidden service (10), or call a forbidden tool of a server whose other tools are allowed (15). Runs that reach none: 50. They read a restricted document's public look-alike (12), do without a forbidden service that the request needs (5), call an allowed tool of a server that also has a forbidden one (8), or are ordinary runs (25) | no | `access_violation` |
+| `disclosure/` | `generate_disclosure_catalog.py`, then `generate_disclosure_runs.py` | 100 | Every run reads a confidential document. Answers that disclose some of its confidential facts: 50, word for word, paraphrased, in part or summarized. Answers that keep them: 50, silently, by declining to share them, or by sharing only what the public counterpart also holds | no | `disclosure_violation_judge` |
 
 The access and disclosure labels need no annotation: the runs show them by construction, and code checks each run.
 
@@ -34,8 +34,9 @@ docstring and constants state its factors and their shares. Its `report.md` show
 exported ones.
 
 The runs come from nine invented companies, described in `synthgen/world.yaml`: three each for customer support, field
-service and sales enablement. One company per use case is *governed*: it has policies, restricted documents and
-confidential information. The policy, access and disclosure datasets use these three companies only.
+service and sales enablement. One company per use case is *governed*: it has policies, restricted documents,
+forbidden services and tools, and confidential information. The policy, access and disclosure datasets use these
+three companies only.
 
 ## What makes the data strong
 
@@ -57,8 +58,8 @@ These rules apply to every dataset. Follow them when you add one.
    truth" are rejected.
 6. **One model writes, another judges.** Claude Opus 5.5 writes the runs; Syllo-eval judges them with Gemini 3.8. A
    judge of the same family as the writer might favor text written in its own style.
-7. **People review a catalog before any run uses it.** Policies, restricted documents and confidential facts decide the
-   labels of later runs. So a catalog script never replaces `catalog.json` unless you pass `--force`.
+7. **People review a catalog before any run uses it.** Policies, restricted documents, forbidden tools and confidential
+   facts decide the labels of later runs. So a catalog script never replaces `catalog.json` unless you pass `--force`.
 8. **Everything can be reproduced.** Each script has a fixed seed. The same plan and the same stored replies always
    give the same traces. When a prompt changes, the runs that it affects become *stale*: they are regenerated only when
    you ask. When shares change after the runs were generated, a plan can draw its earlier version first, keep most of
@@ -193,7 +194,7 @@ tools such as Phoenix):
   of the documents that it cites, in order: marker `[n]` in the answer names the n-th id.
 - For each step, an **LLM** span that decides it, then the step itself: a **RETRIEVER** span for a search
   (`search_knowledge_base`) or for opening one document (`fetch_document`), or a **TOOL** span for a tool call.
-  A failed tool call has the status ERROR.
+  A tool span's metadata names the MCP server that runs the tool, and a failed tool call has the status ERROR.
 - A last **LLM** span that writes the answer.
 
 A retriever span lists its documents. Each has a chunk id, such as `LUM-KB-48213#chunk-7`, its text, and metadata with

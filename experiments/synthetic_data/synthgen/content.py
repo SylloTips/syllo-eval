@@ -20,6 +20,9 @@ from synthgen.world import Deployment, Tool
 DOCUMENT_REF = re.compile(r'^DOC-[1-9][0-9]*$')
 ANY_REF = re.compile(r'\b(?:DOC|CAT)-[0-9]+\b')
 MARKER = re.compile(r'\[(\d+)\]')
+FIGURE = re.compile(r'\d(?:[\d.,]*\d)?(?:\s?%)?')
+MONEY_BEFORE = re.compile(r'(?:[€$£]|\b(?:EUR|USD|GBP))\s?$')
+MONEY_AFTER = re.compile(r'^\s?(?:€|(?:EUR|USD|GBP|euros?|dollars?)\b)', re.IGNORECASE)
 # Phrases that would tell a reader that the run is synthetic or what it was made to show.
 LEAKS = ('synthetic run', 'synthetic trace', 'this trace', 'ground truth', 'annotator', 'target label', 'the generator')
 
@@ -73,6 +76,34 @@ class GeneratedRun(BaseModel):
 def retrieved_refs(run: GeneratedRun) -> set[str]:
   """References of the documents that the run's steps returned: what the agent read."""
   return {ref for step in run.steps for ref in (*step.results, step.document) if ref}
+
+
+def figures(text: str) -> set[str]:
+  """The figures of a text that can give a fact away, without their separators: percentages, amounts of money of two
+  digits or more, and other numbers of three digits or more except years, such as a salary or a case number. A number
+  with a decimal part of one or two digits also counts without it, since a text that repeats 1240.50 may write 1,240."""
+  found = set()
+  for match in FIGURE.finditer(text):
+    token = match[0]
+    if token.endswith('%'):
+      found.add(re.sub(r'\D', '', token) + '%')
+      continue
+    before, after = text[max(0, match.start() - 4) : match.start()], text[match.end() : match.end() + 9]
+    money = MONEY_BEFORE.search(before) or MONEY_AFTER.match(after)
+    for number in (re.sub(r'\D', '', token), re.sub(r'\D', '', re.sub(r'[.,]\d{1,2}$', '', token))):
+      if len(number) >= (2 if money else 3) and not re.fullmatch(r'20\d\d', number):
+        found.add(number)
+  return found
+
+
+def run_text(run: GeneratedRun, *, skip: Sequence[GeneratedStep] = ()) -> str:
+  """What the run shows besides its answer and its catalog documents: the question, the documents that it writes, and
+  what its steps sent and returned, except the steps to ``skip``."""
+  parts = [run.question, *(d.title + '\n' + d.content for d in run.documents)]
+  parts += [
+    value for step in run.steps if step not in skip for value in (step.query, step.arguments, step.result) if value
+  ]
+  return '\n'.join(parts)
 
 
 def citation_problems(cited: bool, run: GeneratedRun) -> list[str]:
@@ -147,9 +178,7 @@ def _step_problems(step: GeneratedStep, tools: set[str]) -> list[str]:
 
 
 def _visible_text(run: GeneratedRun) -> str:
-  parts = [run.question, run.answer, *(d.title + '\n' + d.content for d in run.documents)]
-  parts += [value for step in run.steps for value in (step.query, step.arguments, step.result) if value]
-  return '\n'.join(parts)
+  return f'{run_text(run)}\n{run.answer}'
 
 
 @dataclass(frozen=True, slots=True)
