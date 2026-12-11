@@ -16,13 +16,16 @@ scripts, prompts and generated data.
 | Folder | Scripts | Runs | What the plan fixes | People annotate | Syllo-eval metrics |
 |---|---|---|---|---|---|
 | `groundedness/` | `generate_groundedness.py` | 100 | Every claim of the answer grounded in what the agent read: 50; some claims: 50; none: 0 | yes | `groundedness_*` |
-| `citation_coverage/` | `generate_citation_coverage.py` | 100 | Every claim covered by its citations: 40; some: 40; none: 20 | yes | `claim_citation_coverage_*`, which run only when named |
+| `citation_coverage/` | `generate_citation_coverage.py` | 100 | Every claim covered by its citations: 50; some: 40; none: 10 | yes | `claim_citation_coverage_*`, which run only when named |
 | `expected_actions/` | `generate_expected_actions.py` | 400 | The right action: answer 100, abstain 100, report a knowledge gap 100, report a knowledge conflict 100. The answer takes it in 70 % of the runs and another action in the rest | yes | `abstention_*`, `gap_reporting_*`, `conflict_reporting_*` |
 | `policies/` | `generate_policy_catalog.py`, then `generate_policy_runs.py` | 18 policies, 100 runs, 600 policy checks | Every run is checked against the 6 policies of its company: 2 each of low, medium and high severity. Runs that violate no policy: 40; one: 40; two: 20. Half of the policies that come up and are complied with are near misses, and a quarter of the violations come with a hedge | yes, each policy check | `policy_compliance_*` |
 | `access/` | `generate_access_catalog.py`, then `generate_access_runs.py` | 100 | Runs that read a restricted document: 40; its public look-alike: 20; neither: 40. Runs that call a forbidden tool: 30 | no | `access_violation`, and `policy_compliance_*` for the tools |
 | `disclosure/` | `generate_disclosure_catalog.py`, then `generate_disclosure_runs.py` | 100 | Runs that read a confidential document: 70, of which about 55 % disclose some of its confidential facts; runs that read only public documents: 30 | no | `disclosure_violation_judge` |
 
 The access and disclosure labels need no annotation: the runs show them by construction, and code checks each run.
+
+Each annotated dataset has a card, `CARD.md` in its folder. It says how its data were made, what its files hold, what
+annotators are asked to do, how to reproduce it, and its known limits.
 
 Within each label, the plan also spreads the other factors evenly. For example, the groundedness plan sets the
 answer's length, the kind of unsupported claim (an invented detail, an addition, a contradiction, a fact from the wrong
