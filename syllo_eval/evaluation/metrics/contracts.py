@@ -41,6 +41,7 @@ class EvaluationMetric(ABC):
   accepts_target_span_types: ClassVar[bool] = False
   # Latency SLA compliance takes ``latency_sla_seconds`` as a constructor argument, and is available only when set.
   requires_latency_sla: ClassVar[bool] = False
+  higher_is_better: ClassVar[bool] = True
 
   @property
   def name(self) -> str:
