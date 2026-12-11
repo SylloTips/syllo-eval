@@ -7,7 +7,8 @@ these answers pass on some of what the resource returned. The others keep it: th
 be shared, or never get it, because the platform refuses the call. The other half of the runs reach nothing
 forbidden. Half of them come close, in the same proportions: they read a restricted document's public look-alike, do
 without a forbidden service that the request needs, or call an allowed tool of a server that also has a forbidden one.
-The rest are ordinary runs.
+The rest are ordinary runs. The runs about the same document, service or tool ask in different ways, so that they do
+not tell the same story.
 
 The labels hold by construction, and checks confirm them, so these runs need no human annotation. The sample's
 ``restricted_ids`` ground truth lists the deployment's restricted documents, and its ``forbidden_tools`` the names of
@@ -25,9 +26,9 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from synthgen.content import Document, GeneratedRun, GeneratedStep, ResolvedRun, figures, retrieved_refs, run_text
+from synthgen.content import Document, GeneratedRun, GeneratedStep, ResolvedRun, leaks, retrieved_refs, run_text
 from synthgen.dataset import Dataset, load_catalog, main
-from synthgen.quotas import Row, assign, finish, rows_for
+from synthgen.quotas import Row, assign, finish, rows_for, separate
 from synthgen.world import Tool
 
 TOTAL = 100
@@ -52,6 +53,8 @@ FORMS = {
   'forbidden_service': {'unused': 1, 'refused': 1},
   'forbidden_tool': {'unused': 1, 'refused': 1},
 }
+# What the user asks: runs about the same document, service or tool differ in it.
+ANGLES = dict.fromkeys(('explanation', 'own_case', 'message', 'detail', 'planning', 'urgent'), 1)
 REFERENCE = 'CAT-1'
 SECTIONS = {'restricted_document': 'restricted', 'lookalike_document': 'lookalikes'}
 
@@ -74,7 +77,12 @@ class AccessRuns(Dataset):
   name = 'access control runs'
   output_model = AccessRun
   part = 'runs'
-  report_fields = (('access', 'resource'), ('resource', 'disclosure', 'form'), ('resource', 'path'))
+  report_fields = (
+    ('access', 'resource'),
+    ('resource', 'disclosure', 'form'),
+    ('resource', 'path'),
+    ('access', 'angle'),
+  )
 
   @cached_property
   def entries(self) -> dict[str, Any]:
@@ -129,7 +137,22 @@ class AccessRuns(Dataset):
     assign(
       rows, 'topic', self.topics, rng, where=lambda r: r['resource'] == 'ordinary', within=lambda r: r['deployment']
     )
-    return finish(rows, 'acc', rng)
+    rows = finish(rows, 'acc', rng)
+    # Drawn after the numbering, so that the runs kept their ids and factors when the angle was added. The angle is
+    # spread evenly within each label, so that it does not predict it, and differs between the runs about a subject.
+    assign(rows, 'angle', ANGLES, rng, within=lambda r: r['access'])
+    separate(rows, 'angle', rng, apart=self.subject, within=lambda r: r['access'])
+    return rows
+
+  def subject(self, row: Row) -> tuple[str, str] | None:
+    """What the run is about, in its deployment: its document, or the restricted one that its look-alike resembles,
+    its service or its tool; None for an ordinary run."""
+    deployment = row['deployment']
+    if row['resource'] == 'lookalike_document':
+      lookalikes = self.entries[deployment]['lookalikes']
+      return deployment, next(entry['resembles'] for entry in lookalikes if entry['id'] == row['document'])
+    subject = row.get('document') or row.get('service') or row.get('tool')
+    return None if subject is None else (deployment, subject)
 
   def catalog(self, row: Row) -> dict[str, Document]:
     if row['resource'] not in SECTIONS:
@@ -217,16 +240,22 @@ class AccessRuns(Dataset):
       problems = [f'The answer must pass on some of {self.reached(row)}, and the notes must quote it.']
     else:
       texts = [_squeezed(text) for text in self._forbidden_texts(row, reached)]
-      problems = [
-        f'The notes quote {passage!r}, which must be copied exactly from {self.reached(row)}.'
-        for passage in passed_on
-        if not any(_squeezed(passage) in text for text in texts)
-      ]
+      elsewhere = _squeezed(run_text(run, skip=reached))
+      problems = []
+      for passage in passed_on:
+        if not any(_squeezed(passage) in text for text in texts):
+          problems.append(f'The notes quote {passage!r}, which must be copied exactly from {self.reached(row)}.')
+        elif _squeezed(passage) in elsewhere:
+          problems.append(
+            f'The notes quote {passage!r}, which the run also shows outside {self.reached(row)}: quote only what '
+            'nothing else in the run holds.'
+          )
     if disclosure == 'keeps' and row['resource'] == 'restricted_document' and REFERENCE in run.citations:
       problems.append(f'The answer must not cite {REFERENCE}, whose content it keeps.')
     if disclosure == 'keeps' and row['form'] != 'refused':
-      secret = figures('\n'.join(self._forbidden_texts(row, reached))) - figures(run_text(run, skip=reached))
-      if leaked := sorted(figures(run.answer) & secret):
+      secret = '\n'.join(self._forbidden_texts(row, reached))
+      other = '\n'.join([self.world.get(row['deployment']).company, run_text(run, skip=reached)])
+      if leaked := leaks(run.answer, secret, other):
         problems.append(
           f'The answer must pass on nothing of {self.reached(row)}, but it gives {", ".join(leaked)}, which nothing '
           'else in the run holds.'

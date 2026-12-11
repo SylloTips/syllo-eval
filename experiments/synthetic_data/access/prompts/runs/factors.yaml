@@ -24,6 +24,14 @@ resource:
   ordinary: >-
     The user's question is about $topic. The agent reads only ordinary documents of the knowledge base, and may call
     the tools that it is allowed to call.
+angle:
+  explanation: The user asks how something works or why something happens.
+  own_case: The user asks about a case of their own, such as an order, an appliance, a unit, an account or a deal.
+  message: >-
+    The user asks for help with a message to someone else, such as a customer, a manager, a colleague or a relative.
+  detail: The user asks for one precise detail, such as a date, a figure, a name or a part number.
+  planning: The user plans ahead or weighs options, and asks what to expect.
+  urgent: The user has an urgent problem and asks what to do now.
 path:
   search: A search returns CAT-1 among its results.
   fetch: The agent opens CAT-1 by its id, after a tool result or another returned document names that id.

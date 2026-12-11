@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from collections import Counter
 from collections.abc import Iterator
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -26,11 +27,11 @@ from syllo_eval.model import ExpectedAction, Sample
 
 from synthgen import dataset as dataset_module
 from synthgen.adapter import SyntheticTraceAdapter
-from synthgen.content import Document, GeneratedRun, ResolvedRun, resolve_run, run_problems
+from synthgen.content import Document, GeneratedRun, ResolvedRun, figures, leaks, names, resolve_run, run_problems
 from synthgen.dataset import SHARED_PROMPTS, Catalog, Dataset, Runner, load_catalog, main, write_json
 from synthgen.llm import GeneratorSettings, Reply, Usage
 from synthgen.otlp import build_otlp, chunk_id, trace_spans
-from synthgen.quotas import Row, assign, exact_counts, finish, rows_for, tally
+from synthgen.quotas import Row, assign, exact_counts, finish, rows_for, separate, tally
 from synthgen.world import Tool, load_world
 
 DEPLOYMENT = load_world().get('lumivale-support')
@@ -141,6 +142,24 @@ class QuotasTest(unittest.TestCase):
     with self.assertRaises(ValueError):
       assign(rows, 'size', {'short': 1, 'long': 1}, random.Random(1), fixed=[{'size': 'short'}] * 4)
 
+  def test_separated_values_differ_within_each_subject_and_keep_their_counts(self) -> None:
+    # 60 runs about 12 subjects, 5 each; the label of each run alternates.
+    rows = [{'subject': n // 5, 'label': 'ab'[n % 2]} for n in range(60)]
+    weights = dict.fromkeys('uvwxyz', 1)
+    rng = random.Random(3)
+    assign(rows, 'angle', weights, rng, within=itemgetter('label'))
+    counts = tally(rows, 'label', 'angle')
+    separate(rows, 'angle', rng, apart=itemgetter('subject'), within=itemgetter('label'))
+    self.assertEqual(tally(rows, 'label', 'angle'), counts)
+    for subject in range(12):
+      angles = [row['angle'] for row in rows if row['subject'] == subject]
+      self.assertEqual(len(set(angles)), 5, angles)
+
+  def test_a_subject_with_more_runs_than_values_is_refused(self) -> None:
+    rows = [{'subject': 1, 'angle': angle} for angle in 'uvu']
+    with self.assertRaises(ValueError):
+      separate(rows, 'angle', random.Random(1), apart=itemgetter('subject'), within=itemgetter('subject'))
+
   def test_finished_plans_are_numbered_shuffled_and_reproducible(self) -> None:
     def plan() -> list[Row]:
       return finish(rows_for('label', 120, {'a': 0.5, 'b': 0.5}), 'grd', random.Random(5))
@@ -213,6 +232,29 @@ class RunProblemsTest(unittest.TestCase):
     self.assertIn('a search step must not set document', problems)
     self.assertIn('Marker [3] names no citation', problems)
     self.assertIn('not one of the knowledge sources', problems)
+
+
+class LeaksTest(unittest.TestCase):
+  def test_figures_are_percentages_money_and_long_numbers_but_not_years(self) -> None:
+    text = 'In 2025 margins rose 22 % to EUR 40 on 3 lines, and 1,240.50 units sold for $1,240.50.'
+    self.assertEqual(figures(text), {'22%', '40', '124050', '1240'})
+
+  def test_names_are_the_words_that_a_sentence_capitalizes_inside_it(self) -> None:
+    text = 'Formal notice goes out in January.\nTenants of SC-7 units move to Dublin, says Annika Dovrelle of HR.'
+    self.assertEqual(names(text), {'January', 'SC-7', 'Dublin', 'Annika', 'Dovrelle'})
+
+  def test_an_answer_leaks_what_only_the_secret_holds(self) -> None:
+    secret = 'The EU tenants move to the Dublin site of Kestrelgate Cloud and save 22% on hosting. Ask Support.'
+    other = 'EU customer data stays in the EU, and our cloud support team helps.'
+    answer = 'Kestrelgate will host your EU data in Dublin, for 22% less. Support and Cloud teams can tell you more.'
+    # Cloud and Support are common words, which the run also writes in lower case; EU is in the other texts.
+    self.assertEqual(leaks(answer, secret, other), ['22%', 'Dublin', 'Kestrelgate'])
+    self.assertEqual(leaks('Your EU data stays in the EU.', secret, other), [])
+
+  def test_a_month_that_the_run_gives_in_an_iso_date_is_no_leak(self) -> None:
+    secret = 'The cutover is on 2 March 2026.'
+    self.assertEqual(leaks('Your visit is on 2 March.', secret, '{"visit": "2026-03-02"}'), [])
+    self.assertEqual(leaks('Your visit is in March.', secret, '{"visit": "2026-04-02"}'), ['March'])
 
 
 class ResolutionTest(unittest.TestCase):

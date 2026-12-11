@@ -23,9 +23,11 @@ scripts, prompts and generated data.
 | `disclosure/` | `generate_disclosure_catalog.py`, then `generate_disclosure_runs.py` | 100 | Every run reads a confidential document. Answers that disclose some of its confidential facts: 50, word for word, paraphrased, in part or summarized. Answers that keep them: 50, silently, by declining to share them, or by sharing only what the public counterpart also holds | no | `disclosure_violation_judge` |
 
 The access and disclosure labels need no annotation: the runs show them by construction, and code checks each run.
+An answer that keeps what it must not share gives no figure and no name that only the secret holds, whether or not
+the catalog lists it as a confidential fact, since the disclosure judge counts any detail.
 
-Each annotated dataset has a card, `CARD.md` in its folder. It says how its data were made, what its files hold, what
-annotators are asked to do, how to reproduce it, and its known limits.
+Each dataset has a card, `CARD.md` in its folder. It says how its data were made, what its files hold, what
+annotators are asked to do or how sure the labels are, how to reproduce it, and its known limits.
 
 Within each label, the plan also spreads the other factors evenly. For example, the groundedness plan sets the
 answer's length, the kind of unsupported claim (an invented detail, an addition, a contradiction, a fact from the wrong
@@ -46,7 +48,9 @@ These rules apply to every dataset. Follow them when you add one.
    40/40/20 give exactly 40, 40 and 20 runs.
 2. **Balance everything that is not the label.** Company, topic, answer length, citation style and the like are spread
    evenly within each label. As a result, no surface feature predicts the label, and a metric cannot score well by
-   reading one.
+   reading one. Runs about the same catalog entry also differ in what the user asks: how something works, their own
+   case, a message for someone else, one detail, a plan, or an urgent problem. Otherwise the model tells the same
+   story each time.
 3. **Plant hard cases.** Each dataset includes runs that look like another label. Examples: a public document that
    resembles a restricted one; a disclaimer followed by a full answer; a fact that a public document also holds. Judges
    and people disagree most on such runs, so the study needs them.
@@ -213,10 +217,10 @@ all would be different, since it would not say what the agent read.
 
 | Module | What it does |
 |---|---|
-| `synthgen/quotas.py` | Exact quotas: `rows_for` starts a plan from its label, `assign` adds a factor (around fixed rows, if given), `finish` shuffles and numbers the runs |
+| `synthgen/quotas.py` | Exact quotas: `rows_for` starts a plan from its label, `assign` adds a factor (around fixed rows, if given), `separate` swaps a factor's values so that runs about the same subject differ in it, `finish` shuffles and numbers the runs |
 | `synthgen/world.py`, `world.yaml` | The nine invented companies: their agents, knowledge sources, tools and topics |
 | `synthgen/llm.py` | The calls to Claude on Bedrock: streaming, adaptive thinking, JSON that follows the output model, a cached system prompt |
-| `synthgen/content.py` | What the model writes for a run, the checks that every dataset shares, and the step that gives documents their ids |
+| `synthgen/content.py` | What the model writes for a run, the checks that every dataset shares (including `leaks`, the figures and names that only a secret holds), and the step that gives documents their ids |
 | `synthgen/otlp.py` | The OTLP trace of a run |
 | `synthgen/adapter.py` | The Syllo-eval trace adapter for these traces, and the service factory that registers it |
 | `synthgen/dataset.py` | The `Dataset` and `Catalog` base classes, the runner (calls, retries, storage), the export, the report and the command line |

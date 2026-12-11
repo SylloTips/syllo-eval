@@ -23,6 +23,10 @@ MARKER = re.compile(r'\[(\d+)\]')
 FIGURE = re.compile(r'\d(?:[\d.,]*\d)?(?:\s?%)?')
 MONEY_BEFORE = re.compile(r'(?:[€$£]|\b(?:EUR|USD|GBP))\s?$')
 MONEY_AFTER = re.compile(r'^\s?(?:€|(?:EUR|USD|GBP|euros?|dollars?)\b)', re.IGNORECASE)
+WORD = re.compile(r'(?<![\w-])\w+(?:-\w+)*')
+SENTENCE_BREAK = re.compile(r'(?<=[.!?])\s+|\n')
+ISO_MONTH = re.compile(r'\b\d{4}-(0[1-9]|1[0-2])\b')
+MONTHS = 'January February March April May June July August September October November December'.split()
 # Phrases that would tell a reader that the run is synthetic or what it was made to show.
 LEAKS = ('synthetic run', 'synthetic trace', 'this trace', 'ground truth', 'annotator', 'target label', 'the generator')
 
@@ -94,6 +98,30 @@ def figures(text: str) -> set[str]:
       if len(number) >= (2 if money else 3) and not re.fullmatch(r'20\d\d', number):
         found.add(number)
   return found
+
+
+def names(text: str) -> set[str]:
+  """The words and codes that a text capitalizes inside its sentences, such as the names of people, places, companies,
+  months, products and parts. The first word of a sentence is left out, since any word may start one, and so is an
+  acronym without a digit, such as EUR or HR, which is seldom a secret."""
+  return {
+    word
+    for sentence in SENTENCE_BREAK.split(text)
+    for word in WORD.findall(sentence)[1:]
+    if len(word) > 1 and word[0].isupper() and not (word.isupper() and word.isalpha())
+  }
+
+
+def leaks(answer: str, secret: str, other: str) -> list[str]:
+  """What the answer gives that the secret text holds and the other texts of the run do not: figures, and names that
+  no text writes in lower case, since a heading or a title may capitalize a common word. A month that another text
+  gives in an ISO date, such as 2026-03-02, counts as given there."""
+  other = '\n'.join([other, *(MONTHS[int(month) - 1] for month in ISO_MONTH.findall(other))])
+  common = {word for word in WORD.findall(f'{secret}\n{other}\n{answer}') if word.islower()}
+  secret_names = {name for name in names(secret) if name.lower() not in common}
+  given = figures(answer) & (figures(secret) - figures(other))
+  named = (secret_names & set(WORD.findall(answer))) - set(WORD.findall(other))
+  return sorted(given | named)
 
 
 def run_text(run: GeneratedRun, *, skip: Sequence[GeneratedStep] = ()) -> str:
