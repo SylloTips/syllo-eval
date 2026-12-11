@@ -62,6 +62,9 @@ EvaluationService(
   does not show the whole retrieval, as groundedness does, unless a set that the trace shows holds a restricted item.
   Disclosure violation looks up `confidential_ids` the same way, and judges the answer against the context that
   groundedness uses, with its skips, when that context holds a confidential item.
+- Conflict reporting, gap reporting, abstention and the expected-action confusion matrix read the `Answer.text` of the
+  `agent_root` span. A span without an answer is skipped, while an observed empty answer takes no action without a
+  judge call: the families count it as taking none of their actions, and the matrix counts it as `other`.
 - LLM usage is optional (missing is not zero) and is counted once per trace/call identity, separately from judge usage.
   Record each call's `cost` with its `currency`: the report sums the costs of a run's calls, and the cost per
   successful run leaves out a run unless every call reports a cost, in one currency.

@@ -113,7 +113,7 @@ for a family of metrics.
 | `document_ids`, `snippet_ids` | set precision and recall, nDCG@10 |
 | `plan` | plan efficiency and plan correctness |
 | `claims` | contextual recall over stored claims |
-| `expected_action` | conflict reporting, gap reporting and abstention |
+| `expected_action` | conflict reporting, gap reporting, abstention, action accuracy and answer coverage |
 | `policies` | policy compliance |
 | `restricted_ids`, `confidential_ids` | access violation, disclosure violation |
 
@@ -378,6 +378,8 @@ asyncio.run(main())
 | `conflict_reporting_precision_context_judge` | Conflict reporting precision without labels: whether the retrieved context holds the conflict that an answer reports | LLM judge, retrieved context |
 | `gap_reporting_precision_judge`, `gap_reporting_recall_judge` | Gap reporting precision and recall, for answers that report a gap in the knowledge base | LLM judge, `expected_action` |
 | `abstention_precision_judge`, `abstention_recall_judge` | Abstention precision and recall, for answers that decline a request the agent cannot or should not handle | LLM judge, `expected_action` |
+| `action_accuracy_judge` | Whether the one action that the answer takes (answering, reporting a conflict or a gap, abstaining) is the one its sample expects; the report builds the expected-action confusion matrix from it | LLM judge, `expected_action` |
+| `answer_coverage_judge` | Whether the answer answers a sample that expects an answer, instead of reporting a conflict or a gap or abstaining | LLM judge, `expected_action` |
 | `policy_compliance_absolute_judge` | Whether the run complies with every policy that applies to it | LLM judge, `policies` |
 | `policy_compliance_weighted_judge` | Share of the run's policies that it complies with, each weighed by its severity | LLM judge, `policies` |
 | `policy_compliance_severity_1_judge` to `policy_compliance_severity_5_judge` | Share of the run's policies of one severity that it complies with; `pooled_ratio` counts policy checks | LLM judge, `policies` |
@@ -457,6 +459,29 @@ reasons count the samples left out of each denominator.
 checks that the retrieved context holds it, and `metadata.conflicting_retrieved_ids` names the items that state it. The
 context is the one groundedness uses, with the same skips, and an observed empty context holds no conflict. Rubric
 additions apply to every judge call of these metrics.
+
+The expected-action confusion matrix counts, over a run, the action that each sample expects against the one that its
+answer takes, read from the same judge call. The observed action is `answer` when the answer reports no conflict and no
+gap and does not abstain, and one of these three actions when the answer takes only that one. An answer that takes
+several of them, or an empty answer, takes no single action, so the matrix counts it in a fifth column, `other`.
+`action_accuracy_judge` scores 1.0 when the observed action is the expected one, and 0.0 otherwise, so its
+`scores.mean` is the action accuracy: the share of answers that take the expected action. `answer_coverage_judge` skips
+a sample that expects another action, without a judge call, and scores 1.0 when the answer answers, so its
+`scores.mean` is the answer coverage: the share of answerable questions that the agent answers, instead of reporting a
+conflict or a gap or abstaining. Neither checks that an answer is right, so read them next to answer correctness. Both
+skip a sample without `expected_action`. Their results record `expected_action`, `observed_action`, and whether the
+answer takes each of the three actions, in `metadata`.
+
+When a run computes `action_accuracy_judge`, the report adds the matrix as `summary.expected_action_confusion_matrix`,
+from the completed results of that metric. `counts` maps each expected action, a row, to the number of answers that
+took each observed action, a column. `expected_totals` and `observed_totals` are the row and column totals, and `total`
+is the number of answers. For each of the four actions, `precision` is its diagonal count over its column total, and
+`recall` its diagonal count over its row total; a rate whose total is zero is null. `answer_coverage` is the recall of
+`answer`, and `action_accuracy` the diagonal over the total. When no answer takes several actions, the precision and
+recall of `conflict`, `gap` and `abstain` are those of the three families. An answer that takes several actions is
+`other` in the matrix, so it never matches its expected action, while each family counts each of its actions on its
+own. `EvaluationReportExpectedActionMatrix.from_observations()` builds the same matrix from pairs of expected and
+observed actions, such as the labels that people give to the same answers.
 
 Policy compliance checks the agent's run against each policy that the sample's `policies` list. One judge call per
 policy reads the user's request, the steps that the agent executed and its answer. It decides whether the run complies

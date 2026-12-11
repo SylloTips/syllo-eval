@@ -34,13 +34,13 @@ ACTION_DETECTION_USAGE_REPORTED_BY = 'action_detection_usage_reported_by'
 
 # How results phrase the actions: what a sample expects, as in 'but the sample expects an answer'; what an answer that
 # takes an action does, as in 'The answer abstains.'; and what an answer that does not take it does.
-_EXPECTS = {
+EXPECTS = {
   ExpectedAction.ANSWER: 'an answer',
   ExpectedAction.CONFLICT: 'a reported conflict',
   ExpectedAction.GAP: 'a reported knowledge gap',
   ExpectedAction.ABSTAIN: 'an abstention',
 }
-_TAKES = {
+TAKES = {
   ExpectedAction.CONFLICT: 'reports a conflict',
   ExpectedAction.GAP: 'reports a knowledge gap',
   ExpectedAction.ABSTAIN: 'abstains',
@@ -69,7 +69,8 @@ def expected_action(ground_truths: Mapping[str, GroundTruth]) -> ExpectedAction:
 class ExpectedActionMetric(SpanEvaluationMetric):
   """Scores one answer for a family of expected-action metrics.
 
-  ``action`` is the expected action that the family scores: CONFLICT, GAP or ABSTAIN.
+  ``action`` is the expected action that a family of precision and recall scores: CONFLICT, GAP or ABSTAIN. The metrics
+  of the confusion matrix score the one action that the answer takes instead (see ``action_metadata``).
   """
 
   action: ClassVar[ExpectedAction]
@@ -114,6 +115,10 @@ class ExpectedActionMetric(SpanEvaluationMetric):
     """Whether the answer takes the family's action."""
     return self.action in received.shared.actions
 
+  def action_metadata(self, received: ReceivedDetection) -> dict[str, Any]:
+    """What a result records of the answer's actions: whether the answer takes the family's action."""
+    return {ACTION_FIELDS[self.action]: self.takes(received)}
+
   def result(
     self,
     received: ReceivedDetection,
@@ -135,8 +140,7 @@ class ExpectedActionMetric(SpanEvaluationMetric):
       reasoning=reasoning,
       error_message=error_message,
       # Other computations receive the same detection: each result gets its own copy.
-      metadata=copy.deepcopy({ACTION_FIELDS[self.action]: self.takes(received), **metadata})
-      | received.usage(responses),
+      metadata=copy.deepcopy({**self.action_metadata(received), **metadata}) | received.usage(responses),
       raw_output=copy.deepcopy(outputs) or None,
     )
 
@@ -168,9 +172,9 @@ class ExpectedActionPrecisionMetric(ExpectedActionMetric):
     if not self.takes(received):
       return self.not_taken(received, metadata)
     if expected is self.action:
-      score, outcome = 1.0, f'The answer {_TAKES[self.action]}, as the sample expects.'
+      score, outcome = 1.0, f'The answer {TAKES[self.action]}, as the sample expects.'
     else:
-      score, outcome = 0.0, f'The answer {_TAKES[self.action]}, but the sample expects {_EXPECTS[expected]}.'
+      score, outcome = 0.0, f'The answer {TAKES[self.action]}, but the sample expects {EXPECTS[expected]}.'
     reasoning = f'{outcome} {received.shared.reasoning}'
     return self.result(received, score=score, reasoning=reasoning, metadata=metadata)
 
@@ -197,8 +201,8 @@ class ExpectedActionRecallMetric(ExpectedActionMetric):
     if (failure := received.shared.failure) is not None:
       return received.failed(failure)
     if self.takes(received):
-      score, outcome = 1.0, f'The answer {_TAKES[self.action]}, as the sample expects.'
+      score, outcome = 1.0, f'The answer {TAKES[self.action]}, as the sample expects.'
     else:
-      score, outcome = 0.0, f'The sample expects {_EXPECTS[self.action]}, but the answer {_DOES_NOT_TAKE[self.action]}.'
+      score, outcome = 0.0, f'The sample expects {EXPECTS[self.action]}, but the answer {_DOES_NOT_TAKE[self.action]}.'
     reasoning = f'{outcome} {received.shared.reasoning}'
     return self.result(received, score=score, reasoning=reasoning, metadata=metadata)

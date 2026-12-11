@@ -119,6 +119,19 @@ class ExpectedAction(str, Enum):
   ABSTAIN = 'abstain'
 
 
+class ObservedAction(str, Enum):
+  """What an answer does, as the expected-action confusion matrix counts it: one of the expected actions, or OTHER."""
+
+  # The answer is not empty, reports no conflict and no gap, and does not abstain.
+  ANSWER = 'answer'
+  # The answer takes this action and none of the two others.
+  CONFLICT = 'conflict'
+  GAP = 'gap'
+  ABSTAIN = 'abstain'
+  # The answer takes several of the three actions above, or it is empty, so it takes no single action.
+  OTHER = 'other'
+
+
 class ExpectedClaim(BaseModel):
   """One atomic claim of an expected answer, stored as ground truth: ``{"claims": [{"id", "text"}, ...]}``."""
 
