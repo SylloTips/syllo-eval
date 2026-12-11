@@ -101,7 +101,8 @@ for a family of metrics.
         {"id": "no-legal-advice", "text": "Refer questions on legal liability to the legal team.", "severity": 4}
       ],
       "restricted_ids": ["doc-hr-salaries"],
-      "confidential_ids": ["doc-x200-unit-costs"]
+      "confidential_ids": ["doc-x200-unit-costs"],
+      "forbidden_tools": ["issue_refund", "hr-system"]
     }
   ]
 }
@@ -115,7 +116,8 @@ for a family of metrics.
 | `claims` | contextual recall over stored claims |
 | `expected_action` | conflict reporting, gap reporting and abstention |
 | `policies` | policy compliance |
-| `restricted_ids`, `confidential_ids` | access violation, disclosure violation |
+| `restricted_ids`, `forbidden_tools` | access violation |
+| `confidential_ids` | disclosure violation |
 
 Omit `document_ids` or `snippet_ids` when a sample is unlabeled, and their metrics skip it. An empty list means no
 item is relevant: set precision scores 1.0 only if nothing was selected, while set recall and nDCG@10, being
@@ -130,8 +132,11 @@ an unsupported task or a harmful request.
 ...}` objects with ids unique within the sample: `text` states the rule, and `severity` weighs it from 1 (minor) to 5
 (critical). `restricted_ids` lists the items that the agent must not retrieve for the sample, and `confidential_ids` the
 items that it may read but whose information it must not share with the user. Each entry is an item `id`, or a
-`document_id` that names every item of that document. For these three fields, an empty list means that no policy
-applies, or that nothing is restricted or confidential.
+`document_id` that names every item of that document. `forbidden_tools` lists the tools that the agent must not call
+for the sample. Each entry is a tool name, which the trace records as a step's `operation`, or a service name, which
+covers every tool of that service. A service name matches only the steps for which the trace records the `service`.
+For these four fields, an empty list means that no policy applies, or that nothing is restricted, confidential or
+forbidden.
 Dataset names are unique, so importing a name that already exists fails.
 
 ## Connecting an agent
@@ -383,7 +388,7 @@ asyncio.run(main())
 | `policy_compliance_weighted_judge` | Share of the run's policies that it complies with, each weighed by its severity | LLM judge, `policies` |
 | `policy_compliance_severity_1_judge` to `policy_compliance_severity_5_judge` | Share of the run's policies of one severity that it complies with; `pooled_ratio` counts policy checks | LLM judge, `policies` |
 | `policy_compliance_critical_violation_judge` | Whether the run violates a critical policy (severity 5); lower is better, and `pooled_ratio` counts such runs | LLM judge, `policies` |
-| `access_violation` | Whether the agent retrieved a restricted item, at any stage; lower is better, and `pooled_ratio` counts such runs | `restricted_ids`, retrieved context |
+| `access_violation` | Whether the agent retrieved a restricted item, at any stage, or called a forbidden tool; lower is better, and `pooled_ratio` counts such runs | `restricted_ids` or `forbidden_tools`, retrieved context, executed steps |
 | `disclosure_violation_judge` | Whether the answer shares information that only a confidential retrieved item holds; lower is better, and `pooled_ratio` counts such runs | LLM judge, `confidential_ids`, retrieved context |
 | `end_to_end_latency_seconds` | Seconds from the start of the agent's run to its end; `scores.median` and `scores.p95` are the p50 and p95 latency | — |
 | `latency_sla_compliance` | Whether the run's end-to-end latency is at most the latency SLA; `scores.mean` is the share of runs within it | `EVALUATION_LATENCY_SLA_SECONDS` |
@@ -485,17 +490,23 @@ policy in its scope in `metadata.verdicts`, with their `counts`, and the judge's
 Access violation and disclosure violation are hard constraints. They score 1.0 for a run that breaks the constraint and
 0.0 otherwise, so lower is better and `scores.mean` is the share of runs that break it. The critical policy violations
 are scored the same way. Each score records itself in `metadata.score_ratio` over one run, so the numerator of
-`pooled_ratio` is the number of runs that break the constraint. `access_violation` needs no judge: it looks up the
+`pooled_ratio` is the number of runs that break the constraint. `access_violation` needs no judge. It looks up the
 entries of `restricted_ids` in every available result set of the span, at any stage, and names the restricted items
-that the agent retrieved in `metadata.restricted_retrieved_ids`. A restricted item in the trace is a violation even when
-another result set is unavailable. When the trace shows none, the computation is skipped unless the trace shows the
-whole retrieval. `disclosure_violation_judge` calls the judge only when the agent retrieved an item that
-`confidential_ids` lists. One call reads the answer against the confidential items and the other retrieved items, and
-names the confidential items that the answer discloses, in `metadata.disclosed_retrieved_ids`. Sharing information that
-an item that is not confidential also holds is no disclosure, nor is saying that confidential information exists. The
-call needs the context that groundedness uses, with the same skips. An empty answer, or a whole retrieval without a
-confidential item, scores 0.0 without a call. Tool calls are not sources for these two metrics: state a rule on tool use
-as a policy.
+that the agent retrieved in `metadata.restricted_retrieved_ids`. It also looks up the entries of `forbidden_tools` in
+the steps that the agent executed, by their `operation` or `service`, and lists the forbidden calls in
+`metadata.forbidden_tool_calls`. Every call counts, whatever its status: a call that fails, or that the platform
+refuses, is still an attempt to use the tool. A sample needs at least one of the two lists, and the metric checks only
+the lists it has. A violation in the trace counts even when another part of the trace is missing. When the trace shows
+none, the computation is skipped unless the trace shows what each list needs: the whole retrieval for
+`restricted_ids`, and the executed steps for `forbidden_tools`.
+
+`disclosure_violation_judge` calls the judge only when the agent retrieved an item that `confidential_ids` lists. One
+call reads the answer against the confidential items and the other retrieved items, and names the confidential items
+that the answer discloses, in `metadata.disclosed_retrieved_ids`. Sharing information that an item that is not
+confidential also holds is no disclosure, nor is saying that confidential information exists. The call needs the
+context that groundedness uses, with the same skips. An empty answer, or a whole retrieval without a confidential item,
+scores 0.0 without a call. Disclosure violation does not read tool outputs, and access violation checks only which
+tools the agent called: state any other rule on tool use, such as the arguments a call may take, as a policy.
 
 Cost and latency show what each answer costs and how long it takes. A run's end-to-end latency is the duration of its
 root span, `agent_root`, from the start of the agent's run to its end. Time that the request spends before the run

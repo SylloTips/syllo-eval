@@ -63,6 +63,7 @@ def build_sample_ground_truths(sample_id: UUID, dataset_sample: DatasetJsonSampl
   for key, ids in (
     (GroundTruthKey.RESTRICTED_IDS, dataset_sample.restricted_ids),
     (GroundTruthKey.CONFIDENTIAL_IDS, dataset_sample.confidential_ids),
+    (GroundTruthKey.FORBIDDEN_TOOLS, dataset_sample.forbidden_tools),
   ):
     if ids is not None:
       ground_truths.append(
