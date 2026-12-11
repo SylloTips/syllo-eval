@@ -165,9 +165,6 @@ class MetricPlanner:
     async with UnitOfWork(self.db_manager) as uow:
       spans = await uow.spans.list_by_trace(trace_id)
       ground_truths = await uow.ground_truths.list_by_sample(sample_id)
-      if self.pii_masker is not None:
-        spans = [self.pii_masker.mask_model(span) for span in spans]
-        ground_truths = [self.pii_masker.mask_ground_truth(ground_truth) for ground_truth in ground_truths]
 
     for item in self._plan_items(spans, ground_truths, sample_id):
       yield item
@@ -202,6 +199,9 @@ class MetricPlanner:
   def _plan_items(
     self, spans: Sequence[Span], ground_truths: Sequence[GroundTruth], sample_id: UUID
   ) -> Iterator[MetricPlanItem]:
+    if self.pii_masker is not None:
+      spans = [self.pii_masker.mask_model(span) for span in spans]
+      ground_truths = [self.pii_masker.mask_ground_truth(ground_truth) for ground_truth in ground_truths]
     ground_truth_by_key = {gt.key: gt for gt in ground_truths}
     warned_metrics: set[str] = set()
     spans_by_span_type: dict[str, list[Span]] = defaultdict(list)

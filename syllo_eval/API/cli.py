@@ -453,6 +453,7 @@ def build_consistency_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParse
   )
   _add_rubric_additions_argument(parser)
   _add_metadata_argument(parser)
+  _add_mask_pii_argument(parser)
   return parser
 
 
@@ -732,7 +733,7 @@ def _main_consistency(argv: Sequence[str], service_factory: ServiceFactory, prog
   configure_logging(LoggingSettings.from_env(level_override=args.log_level))
 
   try:
-    run = asyncio.run(_consistency(service_factory(Settings()), args))
+    run = asyncio.run(_consistency(service_factory(_settings(args.mask_pii)), args))
   except Exception:
     logger.exception('Consistency evaluation failed')
     return 1

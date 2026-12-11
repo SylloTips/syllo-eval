@@ -246,6 +246,12 @@ class TestModels(unittest.TestCase):
     cases: list[tuple[dict[str, Any], dict[str, Any]]] = [
       ({'expected_output': 'Call 333 1234567'}, {'expected_output': 'Call [PHONE]'}),
       ({'relevant_ids': [PHONE_LIKE_ID]}, {'relevant_ids': [PHONE_LIKE_ID]}),
+      ({'restricted_ids': [PHONE_LIKE_ID]}, {'restricted_ids': [PHONE_LIKE_ID]}),
+      ({'confidential_ids': [PHONE_LIKE_ID]}, {'confidential_ids': [PHONE_LIKE_ID]}),
+      (
+        {'policies': [{'id': PHONE_LIKE_ID, 'text': f'Never share {EMAIL}', 'severity': 5}]},
+        {'policies': [{'id': PHONE_LIKE_ID, 'text': 'Never share [EMAIL]', 'severity': 5}]},
+      ),
       (
         {'claims': [{'id': PHONE_LIKE_ID, 'text': 'The phone is 333 1234567'}]},
         {'claims': [{'id': PHONE_LIKE_ID, 'text': 'The phone is [PHONE]'}]},
@@ -274,11 +280,18 @@ class TestModels(unittest.TestCase):
       status=MetricComputationStatus.FAILED,
       reasoning=f'Quoted {EMAIL}',
       error_message=f'Bad input {EMAIL}',
-      metadata={'retrieved_id': PHONE_LIKE_ID},
+      metadata={
+        'retrieved_id': PHONE_LIKE_ID,
+        'claim_results': [{'id': PHONE_LIKE_ID, 'reasoning': f'Quoted {EMAIL}'}],
+        'judge_usage': {'input_tokens': 12345678},
+        'by_rank': {1: EMAIL},
+        'contact': 3331234567,
+      },
+      raw_output={'pairs': [{'reasoning': f'Quoted {EMAIL}'}], 'cited_citations': [PHONE_LIKE_ID]},
     )
 
     masked_sample = self.masker.mask_model(sample)
-    masked_computation = self.masker.mask_model(computation)
+    masked_computation = self.masker.mask_computation(computation)
 
     self.assertEqual((masked_sample.id, masked_sample.input_prompt), (sample.id, 'I am [EMAIL]'))
     self.assertIsNone(masked_sample.ground_truth_output)
@@ -286,7 +299,39 @@ class TestModels(unittest.TestCase):
       (masked_computation.reasoning, masked_computation.error_message), ('Quoted [EMAIL]', 'Bad input [EMAIL]')
     )
     self.assertEqual(masked_computation.span_ids, [PHONE_LIKE_ID])
-    self.assertEqual(masked_computation.metadata, {'retrieved_id': PHONE_LIKE_ID})
+    self.assertEqual(
+      masked_computation.metadata,
+      {
+        'retrieved_id': PHONE_LIKE_ID,
+        'claim_results': [{'id': PHONE_LIKE_ID, 'reasoning': 'Quoted [EMAIL]'}],
+        'judge_usage': {'input_tokens': 12345678},
+        'by_rank': {1: '[EMAIL]'},
+        'contact': '[PHONE]',
+      },
+    )
+    self.assertEqual(
+      masked_computation.raw_output, {'pairs': [{'reasoning': 'Quoted [EMAIL]'}], 'cited_citations': [PHONE_LIKE_ID]}
+    )
+
+  def test_json_keys_and_integers_are_masked_without_losing_entries(self) -> None:
+    value = {
+      EMAIL: 1,
+      'bob@example.com': {'phone': 3331234567, 'count': 42, 'flag': True, 7: EMAIL, 3331234567: 'by phone'},
+      'token_usage': {'input_tokens': 12345678},
+    }
+
+    masked = self.masker.mask_json(value)
+
+    self.assertEqual(
+      masked,
+      {
+        '[EMAIL] #2': 1,
+        '[EMAIL]': {'phone': '[PHONE]', 'count': 42, 'flag': True, 7: '[EMAIL]', '[PHONE]': 'by phone'},
+        'token_usage': {'input_tokens': 12345678},
+      },
+    )
+    self.assertEqual(self.masker.mask_json(dict(reversed(value.items()))), masked)
+    self.assertEqual(self.masker.mask_json(masked), masked)
 
 
 if __name__ == '__main__':

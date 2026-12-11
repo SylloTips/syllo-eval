@@ -35,7 +35,13 @@ from syllo_eval.evaluation.trace_import import (
   match_traces_to_samples,
   normalize_imported_trace,
 )
-from syllo_eval.evaluation.trace_processor import TraceIntegration, TraceProcessor, TraceSourceClient, persist_trace
+from syllo_eval.evaluation.trace_processor import (
+  TraceIntegration,
+  TraceProcessor,
+  TraceSourceClient,
+  mask_trace,
+  persist_trace,
+)
 from syllo_eval.execution.agent_caller import AgentCallDispatcher, AgentCaller
 from syllo_eval.execution.sample_executor import SampleExecutor
 from syllo_eval.infrastructure import DatabaseConfig, DatabaseManager
@@ -604,14 +610,14 @@ class EvaluationService:
       raise TraceImportError(
         f'Unknown trace adapter {trace_adapter_name!r}. Valid adapters: {", ".join(self._import_adapters)}'
       )
-    results = [normalize_imported_trace(adapter, trace, self._pii_masker) for trace in traces]
+    results = [normalize_imported_trace(adapter, trace) for trace in traces]
     async with UnitOfWork(self._db_manager) as uow:
       samples = await uow.samples.list_by_dataset(dataset_id)
     trace_ids_by_sample_id = match_traces_to_samples(results, samples, self._pii_masker)
     async with TransactionalUnitOfWork(self._db_manager) as uow:
       for result in results:
         try:
-          await persist_trace(uow, result)
+          await persist_trace(uow, result if self._pii_masker is None else mask_trace(result, self._pii_masker))
         except ValueError as err:
           raise TraceImportError(f'Trace {result.trace.external_id} could not be stored: {err}') from err
     async with UnitOfWork(self._db_manager) as uow:

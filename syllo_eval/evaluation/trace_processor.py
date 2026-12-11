@@ -53,6 +53,10 @@ def normalize_trace(
   result = TraceProcessingResult.model_validate(_storable(normalized.model_dump()))
   if pii_masker is None:
     return result
+  return mask_trace(result, pii_masker)
+
+
+def mask_trace(result: TraceProcessingResult, pii_masker: PiiMasker) -> TraceProcessingResult:
   return result.model_copy(update={'spans': [pii_masker.mask_model(span) for span in result.spans]})
 
 

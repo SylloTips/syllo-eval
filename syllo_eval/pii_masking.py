@@ -150,8 +150,13 @@ _TEXT_FIELDS: dict[type[BaseModel], tuple[str, ...]] = {
   ExecutionStep: ('instruction', 'input', 'output', 'attributes'),
   MetricComputation: ('reasoning', 'error_message'),
 }
-# Ground-truth keys that identify rather than describe: claim and step IDs, plan operations and relevant IDs.
-_GROUND_TRUTH_IDENTIFIERS = frozenset({'id', 'operation', 'relevant_ids'})
+# Ground-truth keys that identify rather than describe: claim, policy and step IDs, plan operations, and relevant,
+# restricted and confidential item IDs.
+_GROUND_TRUTH_IDENTIFIERS = frozenset({'id', 'operation', 'relevant_ids', 'restricted_ids', 'confidential_ids'})
+
+
+def _identifies(key: str) -> bool:
+  return key == 'id' or key.endswith(('_id', '_ids')) or 'citation' in key
 
 
 def _canonical(category: PiiCategory, value: str) -> str:
@@ -183,7 +188,11 @@ class PiiMasker:
 
   def describe(self) -> dict[str, Any]:
     """What a run records about masking: the categories and whether labels carry codes, never the key."""
-    return {'categories': list(self._categories), 'keyed': self._key is not None}
+    return {'categories': list(self._categories), 'keyed': self.keyed}
+
+  @property
+  def keyed(self) -> bool:
+    return self._key is not None
 
   def mask_text(self, text: str) -> str:
     # A new label can leave text that an earlier pattern now matches. Repeating until nothing changes makes masking
@@ -197,12 +206,30 @@ class PiiMasker:
         return masked
       text = masked
 
-  def mask_json(self, value: Any, keep: frozenset[str] = frozenset()) -> Any:
-    """Mask every string in a JSON value; the values of keys in `keep` stay as they are."""
+  def mask_json(self, value: Any, keep: Callable[[str], bool] = lambda key: False) -> Any:
+    """Mask every string, key and integer in a JSON value but token counts; values of keys that `keep` accepts stay."""
     if isinstance(value, str):
       return self.mask_text(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+      masked = self.mask_text(str(value))
+      return value if masked == str(value) else masked
     if isinstance(value, dict):
-      return {key: item if key in keep else self.mask_json(item, keep) for key, item in value.items()}
+      labels: dict[Any, Any] = {}
+      taken: set[Any] = set()
+      for key in sorted(value, key=str):
+        label = base = self.mask_json(key)
+        number = 1
+        while label in taken:
+          number += 1
+          label = f'{base} #{number}'
+        taken.add(label)
+        labels[key] = label
+      result: dict[Any, Any] = {}
+      for key, item in value.items():
+        counts_tokens = isinstance(key, str) and key.endswith('_tokens') and isinstance(item, int)
+        kept = (isinstance(key, str) and keep(key)) or counts_tokens
+        result[labels[key]] = item if kept else self.mask_json(item, keep)
+      return result
     if isinstance(value, (list, tuple)):
       return [self.mask_json(item, keep) for item in value]
     return value
@@ -213,7 +240,15 @@ class PiiMasker:
 
   def mask_ground_truth(self, ground_truth: GroundTruth) -> GroundTruth:
     return ground_truth.model_copy(
-      update={'ground_truth_value': self.mask_json(ground_truth.ground_truth_value, _GROUND_TRUTH_IDENTIFIERS)}
+      update={
+        'ground_truth_value': self.mask_json(ground_truth.ground_truth_value, _GROUND_TRUTH_IDENTIFIERS.__contains__)
+      }
+    )
+
+  def mask_computation(self, computation: MetricComputation) -> MetricComputation:
+    masked = self.mask_model(computation)
+    return masked.model_copy(
+      update={name: self.mask_json(getattr(masked, name), _identifies) for name in ('metadata', 'raw_output')}
     )
 
   def _mask_field(self, value: Any) -> Any:

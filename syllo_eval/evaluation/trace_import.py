@@ -29,11 +29,9 @@ def load_trace_file(path: Path) -> ImportedTrace:
     raise TraceImportError(f'Invalid trace file {path}: {err}') from err
 
 
-def normalize_imported_trace(
-  adapter: TraceAdapter, trace: ImportedTrace, pii_masker: PiiMasker | None = None
-) -> TraceProcessingResult:
+def normalize_imported_trace(adapter: TraceAdapter, trace: ImportedTrace) -> TraceProcessingResult:
   try:
-    return normalize_trace(adapter, trace.trace_id, trace.spans, pii_masker)
+    return normalize_trace(adapter, trace.trace_id, trace.spans)
   except (KeyError, TypeError, ValueError) as err:
     raise TraceImportError(f'Trace {trace.trace_id} could not be normalized: {err}') from err
 
@@ -43,17 +41,25 @@ def match_traces_to_samples(
 ) -> dict[UUID, str]:
   """Bind each trace to the one sample whose prompt equals the trace request; every trace must bind.
 
-  With a masker, the traces are masked and the prompts are compared masked, whether or not the dataset was stored so.
+  Requests are compared before masking. With a masker, a request that matches no prompt is compared masked, to bind
+  to a prompt stored masked; without a key, different values get the same label, so that binding is refused.
   """
   samples_by_prompt: dict[str, list[Sample]] = {}
   for sample in samples:
-    prompt = sample.input_prompt if pii_masker is None else pii_masker.mask_text(sample.input_prompt)
-    samples_by_prompt.setdefault(prompt.strip(), []).append(sample)
+    samples_by_prompt.setdefault(sample.input_prompt.strip(), []).append(sample)
 
   trace_ids_by_sample_id: dict[UUID, str] = {}
   for result in results:
     trace_id = result.trace.external_id
-    candidates = samples_by_prompt.get(_request(result), [])
+    request = _request(result)
+    candidates = samples_by_prompt.get(request, [])
+    if not candidates and pii_masker is not None:
+      candidates = samples_by_prompt.get(pii_masker.mask_text(request), [])
+      if candidates and not pii_masker.keyed:
+        raise TraceImportError(
+          f'Trace {trace_id} request matches a prompt stored masked without PII_MASKING_KEY, '
+          'whose labels cannot tell personal data apart'
+        )
     if len(candidates) != 1:
       raise TraceImportError(f'Trace {trace_id} request matches {len(candidates)} dataset samples; expected one')
     sample_id = candidates[0].id

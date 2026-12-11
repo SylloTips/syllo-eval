@@ -160,6 +160,20 @@ class ServiceFactoryTest(unittest.TestCase):
         self.assertEqual(main(argv + flag, service_factory=factory), 0)
       self.assertEqual(factory.call_args.args[0].pii_masking.enabled, enabled)
 
+  def test_cli_consistency_mask_pii_turns_masking_on(self):
+    run = MagicMock(
+      status=EvaluationStatus.COMPLETED, config=None, start_time=datetime.now(timezone.utc), end_time=None
+    )
+    factory = MagicMock()
+    with (
+      patch.dict('os.environ', {}, clear=True),
+      patch('syllo_eval.API.cli.load_settings_env'),
+      patch('syllo_eval.API.cli._consistency', new=AsyncMock(return_value=run)),
+      patch('sys.stdout', new_callable=io.StringIO),
+    ):
+      self.assertEqual(main(['consistency', str(uuid4()), str(uuid4()), '--mask-pii'], service_factory=factory), 0)
+    self.assertTrue(factory.call_args.args[0].pii_masking.enabled)
+
   def test_cli_dataset_import_with_mask_pii_builds_a_masking_dataset_service(self):
     summary = DatasetImportSummary(dataset=Dataset(id=uuid4(), name='demo'), sample_count=1, ground_truth_count=0)
     with tempfile.TemporaryDirectory() as directory:

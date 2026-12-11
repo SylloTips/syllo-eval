@@ -615,10 +615,10 @@ In Python, you can build `Settings` directly instead.
 
 ### Personal data masking
 
-Masking is off by default. Turn it on with `PII_MASKING_ENABLED=true`, with `--mask-pii` on `run`, `import`, `repeat`
-and `dataset import`, or with `Settings(pii_masking=PiiMaskingSettings(enabled=True))`. The HTTP API follows the
-server's setting. Masking follows the approach of [potato](https://github.com/davidjurgens/potato)'s PII redaction:
-each match becomes a label, such as `[EMAIL]`.
+Masking is off by default. Turn it on with `PII_MASKING_ENABLED=true`, with `--mask-pii` on `run`, `import`, `repeat`,
+`consistency` and `dataset import`, or with `Settings(pii_masking=PiiMaskingSettings(enabled=True))`. The HTTP API
+follows the server's setting. Masking follows the approach of [potato](https://github.com/davidjurgens/potato)'s PII
+redaction: each match becomes a label, such as `[EMAIL]`.
 
 | Category | Finds |
 |---|---|
@@ -635,13 +635,20 @@ each match becomes a label, such as `[EMAIL]`.
 | `handle` | `@` handles |
 
 With masking on:
-- Datasets, traces, run metadata, rubric additions, metric reasoning and error messages are masked before they are
-  stored. A dataset imported with masking on is stored masked, so the agent receives masked prompts too.
+- Datasets, traces, run metadata, rubric additions, and the reasoning, error messages, metadata and raw output of
+  metric computations are masked before they are stored. A dataset imported with masking on is stored masked, so the
+  agent receives masked prompts too. In a computation's metadata and raw output, the values of identifier keys (`id`,
+  keys ending in `_id` or `_ids`, and citation keys) stay as they are.
+- In JSON, keys and integers are masked as well as strings. Keys that mask to the same label are numbered in the order
+  of their values, such as `[EMAIL] #2`, so no entry is lost and property order does not matter. Integers under keys
+  ending in `_tokens`, such as `input_tokens`, are token counts and stay as they are.
 - Metrics receive masked spans and ground truths. Judges, the claim extractor and custom metrics therefore see only
   masked text, even for data stored before masking was turned on.
-- Identifiers are never masked: trace, span, document, claim and plan step IDs, plan operations and span names. Metrics
-  compare them, so masking one would change a score.
-- Trace import compares masked prompts, so traces bind to their samples whether the dataset was stored masked or not.
+- Identifiers are never masked: trace, span, document, claim, policy and plan step IDs, the restricted and confidential
+  item IDs a sample lists, plan operations and span names. Metrics compare them, so masking one would change a score.
+- Trace import binds a trace to the sample whose prompt equals its request before masking. A request that matches no
+  prompt is then compared masked, to bind to a prompt stored masked: that needs `PII_MASKING_KEY`, since without a key
+  different values get the same label, so the import fails rather than guess.
 - The run's `config.pii_masking` records the categories and whether labels carry codes, never the key.
 
 Without a key, every value of a category gets the same label, so a judge cannot tell a wrong phone number from the right

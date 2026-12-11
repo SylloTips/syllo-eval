@@ -144,8 +144,8 @@ class PlanExecutor:
         'latency_seconds': round(time.monotonic() - started, 3),
       }
     if self._pii_masker is not None:
-      # Metric inputs are masked already; reasoning and errors can also quote other text, such as an exception's.
-      metric_computation = self._pii_masker.mask_model(metric_computation)
+      # Metric inputs are masked already; outputs can also quote other text, such as an exception's or a judge's.
+      metric_computation = self._pii_masker.mask_computation(metric_computation)
 
     async with UnitOfWork(self.db_manager) as uow:
       record = await uow.metric_computations.create(metric_computation)
