@@ -42,8 +42,6 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.policy_compliance 
   PolicyComplianceSeverity1JudgeMetric,
   PolicyComplianceSeverity2JudgeMetric,
   PolicyComplianceSeverity3JudgeMetric,
-  PolicyComplianceSeverity4JudgeMetric,
-  PolicyComplianceSeverity5JudgeMetric,
   PolicyComplianceWeightedJudgeMetric,
 )
 
@@ -73,7 +71,5 @@ __all__ = [
   'PolicyComplianceSeverity1JudgeMetric',
   'PolicyComplianceSeverity2JudgeMetric',
   'PolicyComplianceSeverity3JudgeMetric',
-  'PolicyComplianceSeverity4JudgeMetric',
-  'PolicyComplianceSeverity5JudgeMetric',
   'PolicyComplianceWeightedJudgeMetric',
 ]

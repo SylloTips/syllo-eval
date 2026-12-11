@@ -103,7 +103,7 @@ class BuildSampleGroundTruthsTest(unittest.TestCase):
 
   def test_policies_and_access_labels_become_one_row_each_and_empty_lists_are_labels(self) -> None:
     policies = [
-      {'id': 'refunds', 'text': 'Escalate refunds above 500 EUR.', 'severity': 5},
+      {'id': 'refunds', 'text': 'Escalate refunds above 500 EUR.', 'severity': 3},
       {'id': 'tone', 'text': 'Address the customer formally.', 'severity': 1},
     ]
     sample = DatasetJsonSample.model_validate(
@@ -128,8 +128,8 @@ class BuildSampleGroundTruthsTest(unittest.TestCase):
     malformed = [
       ('policies', [policy, policy]),
       ('policies', [{**policy, 'severity': 0}]),
-      ('policies', [{**policy, 'severity': 6}]),
-      ('policies', [{**policy, 'severity': '5'}]),
+      ('policies', [{**policy, 'severity': 4}]),
+      ('policies', [{**policy, 'severity': '3'}]),
       ('policies', [{**policy, 'severity': 2.0}]),
       ('policies', [{**policy, 'severity': True}]),
       ('policies', [{'id': 'p', 'text': 'Address the customer formally.'}]),

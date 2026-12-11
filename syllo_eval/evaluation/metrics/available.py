@@ -48,8 +48,6 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.policy_compliance 
   PolicyComplianceSeverity1JudgeMetric,
   PolicyComplianceSeverity2JudgeMetric,
   PolicyComplianceSeverity3JudgeMetric,
-  PolicyComplianceSeverity4JudgeMetric,
-  PolicyComplianceSeverity5JudgeMetric,
   PolicyComplianceWeightedJudgeMetric,
 )
 from syllo_eval.evaluation.metrics.implementations.plan.correctness_judge import PlanCorrectnessJudgeMetric
@@ -122,8 +120,6 @@ BUILTIN_METRICS: tuple[type[EvaluationMetric], ...] = (
   PolicyComplianceSeverity1JudgeMetric,
   PolicyComplianceSeverity2JudgeMetric,
   PolicyComplianceSeverity3JudgeMetric,
-  PolicyComplianceSeverity4JudgeMetric,
-  PolicyComplianceSeverity5JudgeMetric,
   PolicyComplianceCriticalViolationJudgeMetric,
   AccessViolationMetric,
   DisclosureViolationJudgeMetric,

@@ -30,8 +30,6 @@ from syllo_eval.evaluation.metrics.implementations.enterprise import (
   PolicyComplianceSeverity1JudgeMetric,
   PolicyComplianceSeverity2JudgeMetric,
   PolicyComplianceSeverity3JudgeMetric,
-  PolicyComplianceSeverity4JudgeMetric,
-  PolicyComplianceSeverity5JudgeMetric,
   PolicyComplianceWeightedJudgeMetric,
 )
 from syllo_eval.evaluation.metrics.implementations.plan import PlanCorrectnessJudgeMetric
@@ -103,8 +101,6 @@ __all__ = [
   'PolicyComplianceSeverity1JudgeMetric',
   'PolicyComplianceSeverity2JudgeMetric',
   'PolicyComplianceSeverity3JudgeMetric',
-  'PolicyComplianceSeverity4JudgeMetric',
-  'PolicyComplianceSeverity5JudgeMetric',
   'PolicyComplianceWeightedJudgeMetric',
   'SetPrecisionDocumentMetric',
   'SetPrecisionSnippetMetric',
