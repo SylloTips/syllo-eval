@@ -8,6 +8,8 @@ from syllo_eval.model import ExpectedAction, ExpectedClaim, Policy
 
 # An id of a retrieved item or of its document.
 RetrievedId = Annotated[str, Field(min_length=1)]
+# A name of a tool, or of the service that runs it.
+ToolName = Annotated[str, Field(min_length=1)]
 
 
 class DatasetJsonPlanStep(BaseModel):
@@ -31,10 +33,12 @@ class DatasetJsonSample(BaseModel):
   plan: list[DatasetJsonPlanStep] | None = None
   claims: list[ExpectedClaim] | None = None
   expected_action: ExpectedAction | None = None
-  # None means unlabeled; an empty list means labeled: no policy applies, or no item is restricted or confidential.
+  # None means unlabeled; an empty list means labeled: no policy applies, no item is restricted or confidential, or no
+  # tool is forbidden.
   policies: list[Policy] | None = None
   restricted_ids: list[RetrievedId] | None = None
   confidential_ids: list[RetrievedId] | None = None
+  forbidden_tools: list[ToolName] | None = None
 
   @field_validator('claims')
   @classmethod
