@@ -277,6 +277,8 @@ files = [
 
 [package.dependencies]
 anyio = ">=4.1.0,<5"
+boto3 = {version = ">=1.28.57,<2", optional = true, markers = "extra == \"bedrock\""}
+botocore = {version = ">=1.31.57,<2", optional = true, markers = "extra == \"bedrock\""}
 docstring-parser = ">=0.15,<1"
 httpx2 = ">=2.0.0,<3"
 jiter = ">=0.4.0,<1"
@@ -8667,4 +8669,4 @@ cffi = ["cffi (>=1.17,<2.0)", "cffi (>=2.0.0b)"]
 [metadata]
 lock-version = "2.0"
 python-versions = ">=3.12,<3.14"
-content-hash = "5676a46943533f5a6a96f32c2aace4e69e155b818433462f2b6c96c114010725"
+content-hash = "0efe78417685820b761ce32a07f02627b69d40d21d8330e0063dd40bdda02be7"

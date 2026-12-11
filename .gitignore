@@ -223,6 +223,8 @@ experiments/outputs/
 experiments/.venv-tau2/
 experiments/.venv-strands/
 experiments/promptfoo_worker/node_modules/
+# Generated synthetic runs stay local until their publication is decided; reviewed catalog.json files are tracked
+experiments/synthetic_data/*/output/
 
 # MacOS stuff
 .DS_Store
