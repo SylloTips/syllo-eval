@@ -200,6 +200,8 @@ def compare_runs(
     for key in run_settings
     if _differs(reference_config, candidate_config, key, nullable=key == 'orbitals_ai_service_description')
   )
+  if (reference_config or {}).get('pii_masking') != (candidate_config or {}).get('pii_masking'):
+    mismatches.append('pii_masking')
   if _differs(reference_config, candidate_config, 'sample_trace_timeout_seconds') and any(
     _agent_failed(reference_samples.get(sample_id)) or _agent_failed(candidate_samples.get(sample_id))
     for sample_id in paired

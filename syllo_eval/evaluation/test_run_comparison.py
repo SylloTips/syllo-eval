@@ -173,10 +173,12 @@ class RunComparisonTest(unittest.TestCase):
       ),
       r'prompt_versions\[access_violation\]': _run_data({sample_id: {}}, prompt_versions=None),
       'no saved plan': _run_data({sample_id: {}}, plan_snapshot_version=None),
+      'pii_masking': _run_data({sample_id: {}}, pii_masking={'categories': ['email'], 'keyed': False}),
     }
     for field, candidate in cases.items():
       with self.subTest(field=field), self.assertRaisesRegex(ComparisonNotAllowedError, field):
         compare_runs(reference, candidate, METRICS)
+    compare_runs(reference, _run_data({sample_id: {}}, pii_masking=None), METRICS)
     unrecorded = _run_data({sample_id: {}}, llm_judge_models=None)
     with self.assertRaisesRegex(ComparisonNotAllowedError, 'llm_judge_models'):
       compare_runs(unrecorded, unrecorded, METRICS)
