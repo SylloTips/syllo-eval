@@ -33,8 +33,8 @@ def sample_policies(ground_truths: Mapping[str, GroundTruth]) -> tuple[Policy, .
     policies = _POLICIES.validate_python(value)
   except ValidationError:
     raise ValueError(
-      'ground_truth_value must include policies: a list of {"id", "text", "severity"} objects, with a severity from 1 '
-      'to 5.'
+      'ground_truth_value must include policies: a list of {"id", "text", "severity"} objects, with a severity of 1 '
+      '(low), 2 (medium) or 3 (high).'
     ) from None
   if len({policy.id for policy in policies}) != len(policies):
     raise ValueError('policy ids must be unique within a sample.')

@@ -136,13 +136,13 @@ class MetricClientRequirementsTest(unittest.TestCase):
     policy = [
       'policy_compliance_absolute_judge',
       'policy_compliance_weighted_judge',
-      *(f'policy_compliance_severity_{severity}_judge' for severity in range(1, 6)),
+      *(f'policy_compliance_severity_{severity}_judge' for severity in range(1, 4)),
       'policy_compliance_critical_violation_judge',
     ]
     judge_only = available_metric_names(llm_judge_enabled=True)
 
     start = judge_only.index(policy[0])
-    self.assertEqual(judge_only[start : start + 10], [*policy, 'access_violation', 'disclosure_violation_judge'])
+    self.assertEqual(judge_only[start : start + 8], [*policy, 'access_violation', 'disclosure_violation_judge'])
     self.assertIn('access_violation', available_metric_names(llm_judge_enabled=False))
     self.assertEqual(required_clients(policy), MetricClientRequirements(judge=True))
     self.assertEqual(required_clients(['access_violation']), MetricClientRequirements())
