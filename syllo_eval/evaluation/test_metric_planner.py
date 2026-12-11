@@ -1,7 +1,9 @@
 import unittest
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 from syllo_eval.evaluation.metric_planner import (
@@ -19,6 +21,7 @@ from syllo_eval.evaluation.metrics.contracts import (
 )
 from syllo_eval.infrastructure import UnitOfWork
 from syllo_eval.model import Dataset, GroundTruth, Metric, MetricTargetSpanType, Sample, Span, SpanType, Trace
+from syllo_eval.pii_masking import PiiMasker
 from syllo_eval.testing_database import setup_test_database as _setup_database
 
 
@@ -86,6 +89,102 @@ class _GroupDummyMetric(SpanGroupEvaluationMetric):
   async def compute(self, spans, ground_truths: Mapping[str, GroundTruth]) -> MetricComputationResult:
     del ground_truths
     return MetricComputationResult(score=float(len(spans)))
+
+
+class _TracesUnitOfWork:
+  """Serves the spans of each trace and the ground truths of the sample."""
+
+  def __init__(self, spans_by_trace: Mapping[str, list[Span]], ground_truths: list[GroundTruth]) -> None:
+    self.spans = SimpleNamespace(list_by_trace=AsyncMock(side_effect=lambda trace_id: spans_by_trace[trace_id]))
+    self.ground_truths = SimpleNamespace(list_by_sample=AsyncMock(return_value=ground_truths))
+
+  async def __aenter__(self) -> '_TracesUnitOfWork':
+    return self
+
+  async def __aexit__(self, *exc_info: object) -> None:
+    return None
+
+
+def _root(span_id: str, trace_id: str, seconds: int, span_type: str = 'agent_root') -> Span:
+  return Span(
+    external_id=span_id,
+    trace_id=trace_id,
+    span_type=span_type,
+    name=span_id,
+    start_time=datetime(2026, 12, 9, 12, 0, seconds, tzinfo=timezone.utc),
+    end_time=datetime(2026, 12, 9, 12, 0, seconds, tzinfo=timezone.utc),
+    input_data=None,
+    output_data=None,
+  )
+
+
+class ComparisonPlanTest(unittest.IsolatedAsyncioTestCase):
+  async def test_a_comparison_groups_the_target_spans_of_every_trace(self) -> None:
+    metric = _GroupDummyMetric('consistency', target_span_types=('agent_root',), ground_truth_keys=('notes',))
+    registry = MetricRegistry(db_manager=MagicMock())
+    registry.register(metric)
+    sample_id = uuid4()
+    notes = GroundTruth(id=uuid4(), sample_id=sample_id, key='notes', ground_truth_value={})
+    spans_by_trace = {
+      'trace-b': [_root('root-b', 'trace-b', 1), _root('tool-b', 'trace-b', 2, span_type='tool')],
+      'trace-a': [_root('root-a', 'trace-a', 0)],
+      'trace-c': [_root('root-c', 'trace-c', 2)],
+    }
+    unit_of_work = _TracesUnitOfWork(spans_by_trace, [notes])
+
+    with patch('syllo_eval.evaluation.metric_planner.UnitOfWork', return_value=unit_of_work):
+      items = [
+        item
+        async for item in MetricPlanner(registry, MagicMock()).iter_comparison_plan_items(
+          ['trace-b', 'trace-a', 'trace-c'], sample_id
+        )
+      ]
+
+    self.assertEqual(len(items), 1)
+    self.assertIsInstance(items[0].target, SpanGroupTarget)
+    self.assertEqual(items[0].span_ids, ['root-a', 'root-b', 'root-c'])
+    self.assertEqual(items[0].ground_truths, {'notes': notes})
+    self.assertIsNone(items[0].skip_reason)
+    self.assertEqual(
+      [call.args for call in unit_of_work.spans.list_by_trace.await_args_list],
+      [('trace-b',), ('trace-a',), ('trace-c',)],
+    )
+
+  async def test_fewer_than_two_traces_skip_every_item_without_reading_spans(self) -> None:
+    metric = _GroupDummyMetric('consistency', target_span_types=('agent_root', 'llm'), requires_ground_truth=False)
+    registry = MetricRegistry(db_manager=MagicMock())
+    registry.register(metric)
+
+    with patch('syllo_eval.evaluation.metric_planner.UnitOfWork') as unit_of_work:
+      for trace_ids in ([], ['trace-a']):
+        with self.subTest(traces=len(trace_ids)):
+          items = [
+            item async for item in MetricPlanner(registry, MagicMock()).iter_comparison_plan_items(trace_ids, uuid4())
+          ]
+          self.assertEqual([item.target_span_type for item in items], ['agent_root', 'llm'])
+          self.assertTrue(all(isinstance(item.target, MissingTarget) for item in items))
+          self.assertEqual(
+            {item.skip_reason for item in items}, {'Fewer than two runs have a stored trace for this sample.'}
+          )
+    unit_of_work.assert_not_called()
+
+  async def test_a_comparison_whose_traces_lack_the_span_type_is_a_missing_target(self) -> None:
+    metric = _GroupDummyMetric('consistency', target_span_types=('agent_root',), requires_ground_truth=False)
+    registry = MetricRegistry(db_manager=MagicMock())
+    registry.register(metric)
+    unit_of_work = _TracesUnitOfWork({'trace-a': [_root('tool-a', 'trace-a', 0, span_type='tool')], 'trace-b': []}, [])
+
+    with patch('syllo_eval.evaluation.metric_planner.UnitOfWork', return_value=unit_of_work):
+      items = [
+        item
+        async for item in MetricPlanner(registry, MagicMock()).iter_comparison_plan_items(
+          ['trace-a', 'trace-b'], uuid4()
+        )
+      ]
+
+    self.assertEqual(len(items), 1)
+    self.assertIsInstance(items[0].target, MissingTarget)
+    self.assertEqual(items[0].skip_reason, 'No spans found for target span type "agent_root".')
 
 
 class _MetricPlannerIntegrationBase(unittest.IsolatedAsyncioTestCase):
@@ -493,6 +592,70 @@ class TestMetricPlanner(_MetricPlannerIntegrationBase):
 
     items = [item async for item in planner.iter_plan_items(self.trace_id, self.sample_id)]
     self.assertEqual(items, [])
+
+
+class _RepositoryContext:
+  def __init__(self, spans: list[Span], ground_truths: list[GroundTruth]) -> None:
+    self.spans = SimpleNamespace(list_by_trace=AsyncMock(return_value=spans))
+    self.ground_truths = SimpleNamespace(list_by_sample=AsyncMock(return_value=ground_truths))
+
+  async def __aenter__(self) -> '_RepositoryContext':
+    return self
+
+  async def __aexit__(self, exc_type, exc, tb) -> None:
+    del exc_type, exc, tb
+
+
+class TestMetricPlannerPiiMasking(unittest.IsolatedAsyncioTestCase):
+  async def test_metrics_receive_masked_spans_and_ground_truths_even_when_stored_unmasked(self) -> None:
+    now = datetime.now(tz=timezone.utc)
+    span = Span(
+      external_id='3331234567',
+      trace_id='trace-1',
+      span_type='agent_root',
+      name='agent',
+      start_time=now,
+      end_time=now,
+      input_data='I am jane@example.com',
+      output_data='Call +39 333 1234567',
+    )
+    ground_truth = GroundTruth(
+      id=uuid4(), sample_id=uuid4(), key='expected_output', ground_truth_value={'expected_output': 'jane@example.com'}
+    )
+    registry = MetricRegistry(db_manager=cast(Any, object()))
+    registry.register(_DummyMetric('masked_metric', ('agent_root',), ground_truth_keys=('expected_output',)))
+    planner = MetricPlanner(registry, cast(Any, object()), pii_masker=PiiMasker())
+
+    with patch(
+      'syllo_eval.evaluation.metric_planner.UnitOfWork', return_value=_RepositoryContext([span], [ground_truth])
+    ):
+      [item] = [item async for item in planner.iter_plan_items('trace-1', ground_truth.sample_id)]
+
+    assert isinstance(item.target, SpanTarget)
+    self.assertEqual(item.span_ids, ['3331234567'])
+    self.assertEqual((item.target.span.input_data, item.target.span.output_data), ('I am [EMAIL]', 'Call [PHONE]'))
+    self.assertEqual(item.ground_truths['expected_output'].ground_truth_value, {'expected_output': '[EMAIL]'})
+    self.assertEqual(span.input_data, 'I am jane@example.com')
+
+  async def test_compared_traces_and_their_ground_truths_are_masked_too(self) -> None:
+    registry = MetricRegistry(db_manager=MagicMock())
+    registry.register(_GroupDummyMetric('consistency', target_span_types=('agent_root',), ground_truth_keys=('notes',)))
+    sample_id = uuid4()
+    notes = GroundTruth(id=uuid4(), sample_id=sample_id, key='notes', ground_truth_value={'notes': 'jane@example.com'})
+    spans_by_trace = {
+      trace_id: [_root(f'root-{trace_id}', trace_id, seconds).model_copy(update={'output_data': 'Call 333 1234567'})]
+      for seconds, trace_id in enumerate(['trace-a', 'trace-b'])
+    }
+    planner = MetricPlanner(registry, MagicMock(), pii_masker=PiiMasker())
+
+    with patch(
+      'syllo_eval.evaluation.metric_planner.UnitOfWork', return_value=_TracesUnitOfWork(spans_by_trace, [notes])
+    ):
+      [item] = [item async for item in planner.iter_comparison_plan_items(['trace-a', 'trace-b'], sample_id)]
+
+    assert isinstance(item.target, SpanGroupTarget)
+    self.assertEqual([span.output_data for span in item.target.spans], ['Call [PHONE]', 'Call [PHONE]'])
+    self.assertEqual(item.ground_truths['notes'].ground_truth_value, {'notes': '[EMAIL]'})
 
 
 class TestMetricPlannerLifecyclePersistence(unittest.IsolatedAsyncioTestCase):

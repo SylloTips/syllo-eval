@@ -24,6 +24,10 @@ An **import** evaluation scores traces exported to JSON files. A named adapter n
 the dataset sample whose prompt equals its request, and only matched samples are planned. It needs neither callers nor
 trace-source credentials, and the traces keep the agent timing they were recorded with.
 
+A **consistency** evaluation checks whether several finished runs of one agent version give equivalent answers to the
+same samples. It compares the answers that the runs stored in their traces, so it calls neither the agent nor the trace
+source. [Metrics](#metrics) explains how it scores the answers.
+
 ## Requirements
 
 - Python 3.12 or 3.13
@@ -279,6 +283,9 @@ poetry run my-eval repeat <evaluation-run-uuid> --sample-id <sample-uuid> --samp
 poetry run my-eval import traces/*.json --trace-adapter my-source \
   --agent-name my-agent --agent-version-tag v1 --dataset-id <dataset-uuid>
 
+# Check whether finished runs of one agent version give equivalent answers (two or more runs)
+poetry run my-eval consistency <evaluation-run-uuid> <evaluation-run-uuid> <evaluation-run-uuid>
+
 # Print the JSON report of a stored run, or write it with --report-path
 poetry run my-eval report <evaluation-run-uuid>
 ```
@@ -299,9 +306,10 @@ example `{"answer_correctness_judge": "The answer must cite the warranty clause.
 source run's additions. `--metadata` records a JSON object of your own on the run, for example
 `'{"experiment": "baseline"}'`: it is kept apart from the resolved `config`, shown in the run status and the report's
 `run.metadata`, and not inherited by repeats. `EvaluationService.update_evaluation_metadata()` merges top-level keys into
-it later. Each command prints a JSON summary with the run ID and status. The exit code is 0 for `COMPLETED` and
-`PARTIALLY_COMPLETED` runs, and non-zero when the run fails. `run`, `import` and `repeat` also write the report with
-`--report-path`. Run `--help` on any command for all options.
+it later. `--mask-pii` masks personal data for that command (see [Personal data masking](#personal-data-masking)).
+Each command prints a JSON summary with the run ID and status; `consistency` also lists the compared runs. The exit
+code is 0 for `COMPLETED` and `PARTIALLY_COMPLETED` runs, and non-zero when the run fails. `run`, `import`, `repeat`
+and `consistency` also write the report with `--report-path`. Run `--help` on any command for all options.
 
 ### HTTP API
 
@@ -317,6 +325,7 @@ poetry run uvicorn my_eval.app:app --port 8005
 | `GET` | `/evaluations/{id}/report` | Aggregated report of a finished run |
 | `POST` | `/evaluations/import` | Score exported traces in the background (start fields plus `traces` and optional `trace_adapter`, default `phoenix`) |
 | `POST` | `/evaluations/{id}/repeat` | Recompute metrics over the stored traces of a finished run (optional `metrics`, `rubric_additions`, `sample_ids` and `metadata`) |
+| `POST` | `/evaluations/consistency` | Check in the background whether finished runs of one agent version give equivalent answers (`run_ids`, at least two, optional `rubric_additions` and `metadata`) |
 | `POST` | `/evaluations/{id}/cancel` | Best-effort cancellation; the run ends as `FAILED` |
 | `POST` | `/datasets` | Import a dataset payload |
 | `GET` | `/datasets` | List datasets |
@@ -507,6 +516,31 @@ call failed, or whose answer correctness was skipped or failed. `runs` is the nu
 the number of successful ones among them, and `total_cost` their cost. `value` is the cost per successful run; it is
 null without a successful run.
 
+Answer consistency checks whether an agent gives an equivalent answer when it gets the same question again. Run the
+agent version on the dataset several times, with `run` or `import`. Then start a consistency evaluation over those runs.
+For each sample, the judge compares the answers of every pair of runs, in one call per pair. Two answers are equivalent
+when they give the same facts, values, names, conclusions and recommended actions, as far as the question asks for them,
+and do not contradict each other. Wording, greetings and extra tips do not matter. Two answers that decline for the same
+kind of reason are equivalent; an answer and a refusal are not.
+
+The score of a sample is the share of its pairs that are equivalent. With n answers there are n(n − 1)/2 pairs, so the
+sample costs n(n − 1)/2 judge calls. The run's `scores.mean` is the answer consistency of the agent version: the mean
+over the samples. Each computation records its counts in `metadata.score_ratio`, so `pooled_ratio` is the share of
+equivalent pairs over all samples, which weighs each sample by its number of pairs. `metadata.pairs` lists the two traces
+of each pair and whether they are equivalent; `raw_output` adds the judge's reasoning. Consistency is not correctness:
+an agent can be consistently wrong, so read it next to `answer_correctness_judge`.
+
+The runs to compare must have ended, evaluate one agent name and version tag on one dataset, and store traces of their
+own. A repeat stores none: it reuses the traces of its source run, so select that run instead. The evaluation
+plans every sample that any of the runs planned, and compares the answers of the `agent_root` spans of the traces that
+the runs stored for the sample. A sample is skipped when fewer than two runs stored a trace for it, or fewer than two
+traces record an answer. An answer that a trace records as empty is still compared. A sample is also skipped when a
+trace has several answers, since that run gives no single answer. `run.config.compared_run_ids` lists the compared
+runs, from the earliest to the latest. The evaluation needs an LLM judge and takes rubric additions for
+`answer_consistency_judge`. It has no agent calls, so its report shows judge usage only. It cannot be repeated: start a
+new one over the same runs instead. In Python, `EvaluationService.evaluate_consistency(run_ids=[...])` returns a handle
+whose `execute()` runs it.
+
 A judge failure is a failed computation whose `metadata.failure` says why: `misaligned` (judgments that don't match the
 judged items), `truncated` (the output reached its token limit), `invalid_output`, `context_overflow`, `timeout` or
 `provider`. Failed computations keep the usage of every judge call, the failed one included when the provider reported
@@ -572,9 +606,61 @@ In Python, you can build `Settings` directly instead.
 | `EVALUATION_SAMPLE_COMPUTE_TIMEOUT_SECONDS` | — | Deadline for metric computation per sample |
 | `EVALUATION_RETRIEVAL_SPAN_TYPES` | `["agent_root"]` | JSON list of the span types the built-in retrieval metrics score |
 | `EVALUATION_LATENCY_SLA_SECONDS` | — | End-to-end latency, in seconds, that a run may take; enables `latency_sla_compliance` |
+| `PII_MASKING_ENABLED` | `false` | Mask personal data before it is stored or sent to a model; see below |
+| `PII_MASKING_CATEGORIES` | every category | JSON list of the categories to mask, e.g. `["email", "phone"]` |
+| `PII_MASKING_KEY` | — | Secret of 16 or more characters that gives each masked value its own code |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 `syllo_eval/settings.py` lists every option, including timeouts and retry backoffs.
+
+### Personal data masking
+
+Masking is off by default. Turn it on with `PII_MASKING_ENABLED=true`, with `--mask-pii` on `run`, `import`, `repeat`,
+`consistency` and `dataset import`, or with `Settings(pii_masking=PiiMaskingSettings(enabled=True))`. The HTTP API
+follows the server's setting. Masking follows the approach of [potato](https://github.com/davidjurgens/potato)'s PII
+redaction: each match becomes a label, such as `[EMAIL]`.
+
+| Category | Finds |
+|---|---|
+| `url` | `http`, `https` and `ftp` links |
+| `email` | Email addresses |
+| `iban` | IBANs, checked with their check digits |
+| `it_tax_code` | Italian tax codes (codice fiscale), checked with their check letter |
+| `mac` | MAC addresses |
+| `ip` | IPv4 and IPv6 addresses |
+| `card` | Payment card numbers, checked with the Luhn checksum |
+| `ssn` | US Social Security numbers |
+| `it_vat` | Italian VAT numbers (partita IVA), checked with their check digit |
+| `phone` | Phone numbers, and other runs of 8 to 15 digits, such as order numbers |
+| `handle` | `@` handles |
+
+With masking on:
+- Datasets, traces, run metadata, rubric additions, and the reasoning, error messages, metadata and raw output of
+  metric computations are masked before they are stored. A dataset imported with masking on is stored masked, so the
+  agent receives masked prompts too. In a computation's metadata and raw output, the values of identifier keys (`id`,
+  keys ending in `_id` or `_ids`, and citation keys) stay as they are.
+- In JSON, keys and integers are masked as well as strings. Keys that mask to the same label are numbered in the order
+  of their values, such as `[EMAIL] #2`, so no entry is lost and property order does not matter. Integers under keys
+  ending in `_tokens`, such as `input_tokens`, are token counts and stay as they are.
+- Metrics receive masked spans and ground truths. Judges, the claim extractor and custom metrics therefore see only
+  masked text, even for data stored before masking was turned on.
+- Identifiers are never masked: trace, span, document, claim, policy and plan step IDs, the restricted and confidential
+  item IDs a sample lists, plan operations and span names. Metrics compare them, so masking one would change a score.
+- Trace import binds a trace to the sample whose prompt equals its request before masking. A request that matches no
+  prompt is then compared masked, to bind to a prompt stored masked: that needs `PII_MASKING_KEY`, since without a key
+  different values get the same label, so the import fails rather than guess.
+- The run's `config.pii_masking` records the categories and whether labels carry codes, never the key.
+
+Without a key, every value of a category gets the same label, so a judge cannot tell a wrong phone number from the right
+one. With `PII_MASKING_KEY`, each label carries a code computed from the value, such as `[PHONE_3fa2c19b]`: equal values
+get equal codes, whatever their spacing or letter case, and different values get different codes. Keep the same key,
+and the same setting, for the life of a database: data masked another way no longer matches, for example when an
+import binds traces to samples.
+
+Masking finds patterns, not meaning. It misses names, street addresses and other personal details written in prose,
+and it masks some numbers that are not personal, such as order numbers. Logs are not masked. A caller-owned
+`TraceIntegration` that persists traces itself should normalize them with `normalize_trace(..., service.pii_masker)`,
+and a custom metric that sends other data to a model should mask it with `service.pii_masker`.
 
 ## Development
 

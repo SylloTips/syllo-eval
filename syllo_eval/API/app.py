@@ -12,10 +12,12 @@ from pydantic import BaseModel, Field, JsonValue, StringConstraints
 
 from syllo_eval.service import (
   AgentCallerSelectionError,
+  ConsistencyNotAllowedError,
   EvaluationHandle,
   EvaluationService,
   MetricSelectionError,
   RepeatNotAllowedError,
+  RunSelectionError,
   SampleSelectionError,
   ServiceFactory,
   load_service_factory,
@@ -59,6 +61,12 @@ class RepeatEvaluationRequest(BaseModel):
   metadata: dict[str, JsonValue] | None = None
 
 
+class ConsistencyEvaluationRequest(BaseModel):
+  run_ids: list[UUID] = Field(min_length=2)
+  rubric_additions: dict[str, str] | None = None
+  metadata: dict[str, JsonValue] | None = None
+
+
 class StartEvaluationResponse(BaseModel):
   evaluation_run_id: UUID
   status: 'ApiEvaluationStatus'
@@ -69,6 +77,10 @@ class StartEvaluationResponse(BaseModel):
 
 class RepeatEvaluationResponse(StartEvaluationResponse):
   source_run_id: UUID
+
+
+class ConsistencyEvaluationResponse(StartEvaluationResponse):
+  compared_run_ids: list[UUID]
 
 
 class ApiEvaluationStatus(str, Enum):
@@ -175,6 +187,22 @@ REPEAT_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
   },
 }
 
+CONSISTENCY_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+  status.HTTP_404_NOT_FOUND: {
+    'model': ErrorResponse,
+    'description': 'A selected evaluation run was not found.',
+  },
+  status.HTTP_400_BAD_REQUEST: {
+    'model': ErrorResponse,
+    'description': 'Runs that are not distinct runs of one agent version on one dataset with traces of their own, '
+    'an invalid rubric addition, or no LLM judge.',
+  },
+  status.HTTP_409_CONFLICT: {
+    'model': ErrorResponse,
+    'description': 'A selected run is still running or has no stored traces.',
+  },
+}
+
 REPORT_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
   **NOT_FOUND_RESPONSE,
   status.HTTP_409_CONFLICT: {
@@ -203,7 +231,9 @@ def create_app(
 
     if service is not None:
       app.state.evaluation_service = service
-      app.state.dataset_service = dataset_service or DatasetService(db_manager=service.db_manager)
+      app.state.dataset_service = dataset_service or DatasetService(
+        db_manager=service.db_manager, pii_masker=service.pii_masker
+      )
       await _fail_orphaned_running_evaluations(service)
       try:
         yield
@@ -217,7 +247,9 @@ def create_app(
     try:
       await runtime_service.initialize()
       app.state.evaluation_service = runtime_service
-      app.state.dataset_service = dataset_service or DatasetService(db_manager=runtime_service.db_manager)
+      app.state.dataset_service = dataset_service or DatasetService(
+        db_manager=runtime_service.db_manager, pii_masker=runtime_service.pii_masker
+      )
       await _fail_orphaned_running_evaluations(runtime_service)
       yield
     finally:
@@ -232,7 +264,8 @@ def create_app(
     openapi_tags=[
       {
         'name': 'evaluations',
-        'description': 'Operations for listing, starting, checking, repeating, and cancelling evaluation runs.',
+        'description': 'Operations for listing, starting, checking, repeating, comparing, and cancelling evaluation '
+        'runs.',
       },
       {
         'name': 'datasets',
@@ -385,6 +418,43 @@ def create_app(
       agent_name=started.agent_name or '',
       agent_version_tag=started.agent_version_tag or '',
       dataset_id=started.run.dataset_id,
+    )
+
+  @app.post(
+    '/evaluations/consistency',
+    response_model=ConsistencyEvaluationResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses=CONSISTENCY_ERROR_RESPONSES,
+    tags=['evaluations'],
+    summary='Evaluate Answer Consistency',
+    description=(
+      'Creates a run that judges, for each sample, whether the stored answers of several finished runs of one agent '
+      'version on one dataset are equivalent, and executes it asynchronously without calling the agent.'
+    ),
+  )
+  async def evaluate_consistency(request: ConsistencyEvaluationRequest) -> ConsistencyEvaluationResponse:
+    try:
+      started = await app.state.evaluation_service.evaluate_consistency(
+        run_ids=request.run_ids,
+        rubric_additions=request.rubric_additions,
+        metadata=request.metadata,
+      )
+    except NotFoundError as err:
+      raise _build_not_found_http_exception(err.identifier) from err
+    except (MetricSelectionError, RunSelectionError) as err:
+      raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err)) from err
+    except ConsistencyNotAllowedError as err:
+      raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(err)) from err
+
+    _register_evaluation_task(app, started.run.id, _create_evaluation_task(started))
+
+    return ConsistencyEvaluationResponse(
+      evaluation_run_id=started.run.id,
+      status=_project_status(started.run.status),
+      agent_name=started.agent_name or '',
+      agent_version_tag=started.agent_version_tag or '',
+      dataset_id=started.run.dataset_id,
+      compared_run_ids=(started.run.config or {})['compared_run_ids'],
     )
 
   @app.get(

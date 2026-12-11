@@ -371,6 +371,68 @@ class TestEvaluationOrchestratorRun(unittest.IsolatedAsyncioTestCase):
     fetch_agent.assert_not_awaited()
     execute_recomputations.assert_awaited_once_with(repeat_run.id, [(sample_id, 'trace-source')])
 
+  async def test_execute_run_compares_the_traces_of_every_planned_sample(self) -> None:
+    answered_twice, answered_once, never_answered = uuid4(), uuid4(), uuid4()
+    orchestrator = EvaluationOrchestrator(
+      db_manager=cast(DatabaseManager, object()),
+      sample_executor=cast(SampleExecutor, object()),
+      compared_trace_ids={answered_twice: ['trace-1', 'trace-2'], answered_once: ['trace-3']},
+    )
+    run = _make_run(status=EvaluationStatus.RUNNING)
+    run.config = {'plan_snapshot_version': 1}
+    outcomes = [_make_result(run.id, sample_id, None) for sample_id in (answered_twice, answered_once, never_answered)]
+
+    with (
+      patch.object(orchestrator, '_fetch_run', AsyncMock(return_value=run)),
+      patch.object(
+        orchestrator,
+        '_fetch_planned_sample_ids',
+        AsyncMock(return_value=[answered_twice, answered_once, never_answered]),
+      ),
+      patch.object(orchestrator, '_execute_comparisons', AsyncMock(return_value=outcomes)) as execute_comparisons,
+      patch.object(orchestrator, '_fetch_agent', AsyncMock()) as fetch_agent,
+      patch.object(orchestrator, '_fetch_samples_by_ids', AsyncMock()) as fetch_samples,
+      patch.object(orchestrator, '_fetch_source_run_samples', AsyncMock()) as fetch_source_run_samples,
+      patch.object(orchestrator, '_finalize_run', AsyncMock(return_value=run)) as finalize_run,
+    ):
+      await orchestrator.execute_run(run)
+
+    execute_comparisons.assert_awaited_once_with(
+      run.id,
+      [(answered_twice, ('trace-1', 'trace-2')), (answered_once, ('trace-3',)), (never_answered, ())],
+    )
+    fetch_agent.assert_not_awaited()
+    fetch_samples.assert_not_awaited()
+    fetch_source_run_samples.assert_not_awaited()
+    finalize_run.assert_awaited_once_with(run.id, EvaluationStatus.COMPLETED)
+
+  async def test_execute_comparisons_turns_a_crash_into_a_failed_sample(self) -> None:
+    sample_executor = MagicMock()
+    sample_executor.compare = AsyncMock(
+      side_effect=[RuntimeError('database gone'), _make_result(uuid4(), uuid4(), None)]
+    )
+    orchestrator = _stub_orchestrator(sample_executor=cast(SampleExecutor, sample_executor), max_concurrent_samples=2)
+    run_id, crashed, compared = uuid4(), uuid4(), uuid4()
+
+    outcomes = await orchestrator._execute_comparisons(run_id, [(crashed, ('trace-1', 'trace-2')), (compared, ())])
+
+    self.assertEqual(len(outcomes), 2)
+    failed = next(outcome for outcome in outcomes if not outcome.succeeded)
+    self.assertEqual(failed.evaluation_run_sample.sample_id, crashed)
+    self.assertEqual(failed.error, 'database gone')
+    self.assertEqual(
+      [call.kwargs for call in sample_executor.compare.await_args_list],
+      [
+        {
+          'evaluation_run_id': run_id,
+          'sample_id': sample_id,
+          'trace_ids': trace_ids,
+          'compute_timeout_seconds': None,
+        }
+        for sample_id, trace_ids in ((crashed, ('trace-1', 'trace-2')), (compared, ()))
+      ],
+    )
+
   async def test_execute_samples_collects_exceptions_without_aborting(self) -> None:
     dataset_id = uuid4()
     evaluation_run_id = uuid4()

@@ -20,6 +20,8 @@ EvaluationService(
 - Unregistered agents use `PhoenixTraceAdapter`, which decodes telemetry and status but infers no agent-specific semantics.
 - The processor strips NUL characters and replaces lone surrogates with `?` in every string, since PostgreSQL cannot
   store them, before validation. A trace whose keys collide after this is rejected rather than losing entries.
+- With personal-data masking on, the processor masks the free text of the validated bundle before persisting it.
+  Adapters still receive the raw records, and identifiers stay as they are (see the README's personal data masking).
 - The processor validates the whole bundle and persists it transactionally. Identical re-ingestion is idempotent;
   a changed interpretation needs a new trace identity. Namespace source IDs another provider could reuse.
 - Adapter-emitted custom span types are upserted, so custom metrics can target them.
@@ -67,6 +69,9 @@ EvaluationService(
   successful run leaves out a run unless every call reports a cost, in one currency.
 - The `agent_root` span's start and end times are the run's end-to-end latency, which the latency metrics score. Record
   when the agent's run starts and ends, not when the trace is exported.
+- Answer consistency compares the `Answer.text` of the `agent_root` span of each run's trace for a sample. A trace
+  without an answer is left out, while an empty answer is compared; a trace with several answered `agent_root` spans
+  makes the sample skipped. The question comes from the first trace whose `request` is set.
 
 ## Request-ID lookup
 

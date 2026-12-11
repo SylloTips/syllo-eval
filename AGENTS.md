@@ -36,7 +36,7 @@ After each file edit, run the formatter and mypy commands above. Run focused tes
 ## Architecture and extension boundaries
 
 Fresh evaluation: **persist run plan → call agent → fetch/normalize/persist trace → plan metrics → compute/persist results**.
-Repeat evaluation reuses stored traces and runs only metric planning and computation; it must not require agent credentials or construct callers/trace integrations. Import evaluation normalizes exported traces with an adapter selected by name, binds each to exactly one sample by prompt, persists them, then scores them like a repeat.
+Repeat evaluation reuses stored traces and runs only metric planning and computation; it must not require agent credentials or construct callers/trace integrations. Import evaluation normalizes exported traces with an adapter selected by name, binds each to exactly one sample by prompt, persists them, then scores them like a repeat. Consistency evaluation compares, per sample, the traces that several ended runs of one agent version stored themselves (a repeat stores none), and plans only the metrics that compare runs.
 
 - **Public boundary:** `EvaluationService` serves library, CLI, and HTTP consumers. The package is `syllo_eval`, distributed as `syllo-eval`; the CLI entry point is `syllo_eval.API.cli.main`. Downstream packages inject callers, trace clients, adapters, metrics, and a judge-client factory, and pass a `service_factory` to `create_app()` and `main()`.
 - **Agent independence:** callers execute agents, source clients fetch records, adapters produce canonical traces, and metrics consume canonical observations. Agent-specific interpretation belongs in downstream adapters or custom metrics. The engine registers no caller by default.
@@ -59,6 +59,7 @@ Repeat evaluation reuses stored traces and runs only metric planning and computa
 - Agent/trace failures fail the sample. Individual metric failures become failed computations; judge metrics return them with a `metadata.failure` class and the usage of every judge call. Orchestration or persistence failures fail the compute phase. Persist missing-target skips so reporting retains metric coverage.
 - Trace and compute have separate optional deadlines. The trace deadline includes the agent call; lifecycle persistence stays outside deadlines. On cancellation, persist sample failure with shielding, then propagate cancellation.
 - Reports read persisted data. Use saved sample/metric plans for totals and coverage, including missing samples and metrics with zero computations. Keep agent usage separate from judge usage and deduplicate by trace/call identity. A call without a reported cost is not free: cost per successful run counts only runs whose every call reports a cost and whose success is known.
+- PII masking (`pii_masking.py`) is off by default. When on, free text is masked before every write and when the planner hands spans and ground truths to metrics. Never mask identifiers or a finished judge prompt, since metrics compare IDs and judges echo them. A new stored text field, or a new path that sends text out, must go through the masker.
 - Alembic migrations are raw SQL in `syllo_eval/migrations/`, without ORM autogeneration. Never run them from application startup or the image's command: the Compose `migrate` service applies them before the API starts, and other deployments apply them as their own step. Confirm the database target before `poetry run alembic upgrade head`.
 
 ## Where to look
@@ -72,6 +73,7 @@ Paths below are relative to `syllo_eval/`, unless linked otherwise. Read only th
 | Canonical models, adapters, ingestion | `model.py`, `trace_semantics.py`, `evaluation/trace_adapter.py`, `evaluation/trace_processor.py`, `evaluation/trace_import.py` |
 | Metrics, judges, reporting | `evaluation/metrics/`, `evaluation/metric_planner.py`, `evaluation/plan_executor.py`, `evaluation/judge/`, `evaluation/evaluation_report.py` |
 | Datasets, settings, persistence | `datasets/`, `settings.py`, `infrastructure/`, `migrations/` |
+| Personal data masking | `pii_masking.py`; behavior in the README's "Personal data masking" |
 | Paper experiments (downstream package) | [experiments/README.md](experiments/README.md) |
 
 Read [trace normalization](docs/trace-normalization.md) for adapter contracts and retrieval semantics.
