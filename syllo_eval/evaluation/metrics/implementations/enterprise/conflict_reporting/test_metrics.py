@@ -29,8 +29,15 @@ CONFLICT = {
   'reports_conflict': True,
   'reports_gap': False,
   'abstains': False,
+  'answers_question': True,
 }
-NO_CONFLICT = {'reasoning': 'It gives one period.', 'reports_conflict': False, 'reports_gap': False, 'abstains': False}
+NO_CONFLICT = {
+  'reasoning': 'It gives one period.',
+  'reports_conflict': False,
+  'reports_gap': False,
+  'abstains': False,
+  'answers_question': True,
+}
 EXPECTED_ACTION = GroundTruthKey.EXPECTED_ACTION.value
 
 

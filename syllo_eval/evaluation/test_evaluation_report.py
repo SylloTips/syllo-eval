@@ -14,6 +14,7 @@ from syllo_eval.evaluation.evaluation_report import (
   _score_stats,
   _build_token_usage_section,
 )
+from syllo_eval.evaluation.metrics.implementations.enterprise import ActionAccuracyJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
 from syllo_eval.model import (
   Agent,
@@ -163,7 +164,7 @@ class EvaluationReportCompositionTest(unittest.TestCase):
       generated_at=generated_at,
     )
 
-    self.assertEqual(report.report_version, '3.3')
+    self.assertEqual(report.report_version, '3.4')
     self.assertEqual(report.generated_at, generated_at)
     self.assertEqual(report.run.samples_processed, 3)
     self.assertEqual(report.run.duration_seconds, 300.0)
@@ -783,6 +784,146 @@ class ConsistencyReportTest(unittest.TestCase):
     self.assertEqual((cost.runs, cost.value), (0, None))
     self.assertEqual(report.run.config, run.config)
     self.assertEqual([sample.trace_id for sample in report.samples], [None] * 4)
+
+
+# The example of the enterprise metrics document: 100 answers, by expected action (rows) and observed action (columns).
+_DOCUMENT_EXAMPLE = {
+  'answer': {'answer': 52, 'conflict': 2, 'gap': 3, 'abstain': 3},
+  'conflict': {'answer': 6, 'conflict': 9, 'gap': 0, 'abstain': 0},
+  'gap': {'answer': 5, 'conflict': 0, 'gap': 7, 'abstain': 3},
+  'abstain': {'answer': 1, 'conflict': 0, 'gap': 1, 'abstain': 8},
+}
+_ACCURACY = ActionAccuracyJudgeMetric.metric_name
+
+
+def _action_result(
+  expected: str,
+  observed: str,
+  *,
+  metric: str = _ACCURACY,
+  status: MetricComputationStatus = MetricComputationStatus.COMPLETED,
+  metadata: dict[str, Any] | None = None,
+) -> MetricComputation:
+  """A result that records the expected and the observed action of one answer, as action accuracy does."""
+  completed = status == MetricComputationStatus.COMPLETED
+  return MetricComputation(
+    id=uuid4(),
+    evaluation_run_sample_id=uuid4(),
+    metric=metric,
+    targeting_mode=MetricTargetingMode.SINGLE,
+    target_span_type='agent_root',
+    span_ids=['root'],
+    score=(1.0 if expected == observed else 0.0) if completed else None,
+    status=status,
+    metadata={'expected_action': expected, 'observed_action': observed} if metadata is None else metadata,
+  )
+
+
+class ExpectedActionMatrixReportTest(unittest.TestCase):
+  def _report(self, computations: list[MetricComputation], selected: list[str] | None = None) -> EvaluationReport:
+    run = EvaluationRun(
+      id=uuid4(), agent_id=uuid4(), dataset_id=uuid4(), status=EvaluationStatus.COMPLETED, start_time=_AT, end_time=_AT
+    )
+    samples = [
+      EvaluationRunSample(
+        id=sample_id,
+        evaluation_run_id=run.id,
+        sample_id=uuid4(),
+        trace_id=f'trace-{index}',
+        status=EvaluationSampleStatus.COMPLETED,
+      )
+      for index, sample_id in enumerate(dict.fromkeys(item.evaluation_run_sample_id for item in computations))
+    ]
+    return _compose_report(
+      run=run,
+      agent=Agent(id=run.agent_id, name='demo-agent', version_tag='v-test'),
+      dataset=Dataset(id=run.dataset_id, name='dataset'),
+      total_samples=len(samples),
+      run_samples=samples,
+      computations=computations,
+      metrics=[Metric(name=_ACCURACY, description=None)],
+      generated_at=_AT,
+      selected_metrics=selected if selected is not None else [_ACCURACY],
+    )
+
+  def test_the_matrix_counts_the_expected_against_the_observed_action_of_each_answer(self) -> None:
+    computations = [
+      _action_result(expected, observed)
+      for expected, row in _DOCUMENT_EXAMPLE.items()
+      for observed, count in row.items()
+      for _ in range(count)
+    ]
+
+    report = self._report(computations)
+
+    matrix = report.summary.expected_action_confusion_matrix
+    assert matrix is not None
+    self.assertEqual((matrix.metric, matrix.total), (_ACCURACY, 100))
+    self.assertEqual(matrix.counts, {expected: {**row, 'other': 0} for expected, row in _DOCUMENT_EXAMPLE.items()})
+    self.assertEqual(matrix.expected_totals, {'answer': 60, 'conflict': 15, 'gap': 15, 'abstain': 10})
+    self.assertEqual(matrix.observed_totals, {'answer': 64, 'conflict': 11, 'gap': 11, 'abstain': 14, 'other': 0})
+    self.assertEqual(matrix.precision, {'answer': 52 / 64, 'conflict': 9 / 11, 'gap': 7 / 11, 'abstain': 8 / 14})
+    self.assertEqual(matrix.recall, {'answer': 52 / 60, 'conflict': 9 / 15, 'gap': 7 / 15, 'abstain': 8 / 10})
+    # The document's two summary metrics: answer coverage 52/60 and action accuracy 76/100.
+    self.assertEqual((matrix.answer_coverage, matrix.action_accuracy), (52 / 60, 0.76))
+    self.assertEqual(report.metrics[0].scores.mean, 0.76)
+    self.assertEqual(report.report_version, '3.4')
+
+  def test_the_matrix_counts_only_the_completed_results_of_action_accuracy_that_record_both_actions(self) -> None:
+    computations = [
+      _action_result('answer', 'answer'),
+      _action_result('answer', 'other'),
+      _action_result('gap', 'other'),
+      _action_result('gap', 'gap'),
+      # Left out: a failed or skipped computation, another metric's results, and results without both valid actions.
+      _action_result('answer', 'answer', status=MetricComputationStatus.FAILED),
+      _action_result('gap', 'gap', status=MetricComputationStatus.SKIPPED, metadata={}),
+      _action_result('answer', 'answer', metric='answer_coverage_judge'),
+      _action_result('answer', 'answer', metadata={'expected_action': 'answer'}),
+      _action_result('answer', 'maybe'),
+      _action_result('ANSWER', 'answer'),
+      _action_result('answer', 'answer', metadata={'expected_action': ['answer'], 'observed_action': 'answer'}),
+    ]
+
+    matrix = self._report(computations).summary.expected_action_confusion_matrix
+
+    assert matrix is not None
+    self.assertEqual(matrix.total, 4)
+    self.assertEqual(matrix.counts['answer'], {'answer': 1, 'conflict': 0, 'gap': 0, 'abstain': 0, 'other': 1})
+    self.assertEqual(matrix.counts['gap'], {'answer': 0, 'conflict': 0, 'gap': 1, 'abstain': 0, 'other': 1})
+    self.assertEqual(matrix.observed_totals['other'], 2)
+    # A rate without any answer in its total is undefined.
+    self.assertEqual(matrix.precision, {'answer': 1.0, 'conflict': None, 'gap': 1.0, 'abstain': None})
+    self.assertEqual(matrix.recall, {'answer': 0.5, 'conflict': None, 'gap': 0.5, 'abstain': None})
+    self.assertEqual((matrix.answer_coverage, matrix.action_accuracy), (0.5, 0.5))
+
+  def test_the_matrix_is_reported_when_action_accuracy_is_selected_or_observed(self) -> None:
+    other_metric = _action_result('answer', 'answer', metric='answer_coverage_judge')
+
+    self.assertIsNone(self._report([other_metric], selected=[]).summary.expected_action_confusion_matrix)
+    self.assertIsNone(self._report([], selected=['answer_coverage_judge']).summary.expected_action_confusion_matrix)
+    # A legacy run without a saved metric plan reports the metrics that it computed.
+    observed = self._report([_action_result('gap', 'gap')], selected=[]).summary.expected_action_confusion_matrix
+    self.assertEqual(observed.total if observed else None, 1)
+
+    report = self._report([], selected=[_ACCURACY])
+
+    matrix = report.model_dump(mode='json')['summary']['expected_action_confusion_matrix']
+    actions = ['answer', 'conflict', 'gap', 'abstain']
+    self.assertEqual(
+      matrix,
+      {
+        'metric': _ACCURACY,
+        'total': 0,
+        'counts': {expected: dict.fromkeys([*actions, 'other'], 0) for expected in actions},
+        'expected_totals': dict.fromkeys(actions, 0),
+        'observed_totals': dict.fromkeys([*actions, 'other'], 0),
+        'precision': dict.fromkeys(actions),
+        'recall': dict.fromkeys(actions),
+        'answer_coverage': None,
+        'action_accuracy': None,
+      },
+    )
 
 
 class EvaluationReportSnapshotTest(unittest.IsolatedAsyncioTestCase):
