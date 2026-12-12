@@ -60,8 +60,9 @@ and the latest end of its runs.
   run did not complete, and keep their status in the `langsmith.status` metadata key. A run's error message goes to the
   `langsmith.error` metadata key.
 - The LangSmith SDK stores a return value that is not an object as `{"output": value}`, and LangChain an input that is
-  not an object as `{"input": value}`. The adapter removes such a wrapper and decodes JSON text inside it. Other
-  inputs and outputs, such as the arguments of a traced function by name, stay as they are.
+  not an object as `{"input": value}`. The adapter removes these wrappers, preserves input text for exact prompt
+  matching and decodes JSON text in wrapped outputs. Other inputs and outputs, such as the arguments of a traced
+  function by name, stay as they are.
 - A run without an end time has not finished, and is rejected. A time without an offset is UTC, as the LangSmith SDK
   reads it.
 - An `llm` span's usage takes LangSmith's prompt, completion and total tokens; the prompt tokens include those read from
@@ -144,8 +145,8 @@ With `TRACE_SOURCE_PROVIDER=langsmith`, the LangSmith client first looks up the 
 LangSmith's v2 API names projects by ID only. It resolves the request ID to the trace whose root run holds it in its
 metadata, under `LangSmithSettings.request_id_metadata_key` (`request_id` by default), and retries a lookup that finds
 nothing, as the Langfuse client does. The LangSmith SDK sends a run when it starts and again when it ends, so the client
-fetches a trace again while a run is still pending or names a parent that LangSmith does not hold yet. The last fetch
-is returned as it is, and normalization rejects a run that is still unfinished or a parent that is still missing.
+retries empty traces, pending runs, runs without an end time and missing parents. Normalization rejects a trace
+that is still empty or incomplete after the last attempt.
 
 All three clients look only at root spans that started within `request_id_lookup_time_window_seconds` (600 by default)
 before each lookup, so raise it for agents whose runs take longer.

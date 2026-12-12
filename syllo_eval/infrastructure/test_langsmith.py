@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import unittest
@@ -21,7 +22,8 @@ def _settings(**overrides: Any) -> LangSmithSettings:
 
 
 def _run(id: str, *ancestors: str, status: str = 'SUCCESS') -> dict[str, Any]:
-  return {'id': id, 'trace_id': 't1', 'parent_run_ids': list(ancestors), 'status': status}
+  end_time = None if status == 'PENDING' else '2026-01-01T00:00:01Z'
+  return {'id': id, 'trace_id': 't1', 'parent_run_ids': list(ancestors), 'status': status, 'end_time': end_time}
 
 
 def _page(*runs: dict[str, Any], cursor: str | None = None) -> dict[str, Any]:
@@ -104,6 +106,17 @@ class LangSmithClientTest(unittest.IsolatedAsyncioTestCase):
       client = LangSmithClient(_settings(request_id_lookup_max_attempts=2))
       self.assertIsNone(await client.get_trace_id_by_request_id('r1'))
 
+  async def test_concurrent_lookups_share_one_project_request(self) -> None:
+    client = LangSmithClient(_settings())
+
+    async def lookup(*args: Any, **kwargs: Any) -> list[dict[str, str]]:
+      await asyncio.sleep(0)
+      return _PROJECTS
+
+    with patch.object(client, '_request', side_effect=lookup) as request:
+      self.assertEqual(await asyncio.gather(client._resolve_project_id(), client._resolve_project_id()), ['p1', 'p1'])
+      request.assert_awaited_once()
+
   async def test_an_unknown_project_fails_with_its_name(self) -> None:
     with _LangSmith([]).serve(), self.assertRaisesRegex(ConfigurationError, "'support'.*LANGSMITH_PROJECT"):
       await LangSmithClient(_settings(project='support')).get_trace_id_by_request_id('r1')
@@ -133,6 +146,11 @@ class LangSmithClientTest(unittest.IsolatedAsyncioTestCase):
     pending = _page(_run('root', status='PENDING'))
     with _LangSmith(_PROJECTS, pending, pending).serve(), _no_sleep():
       self.assertEqual(await LangSmithClient(_settings(max_retries=2)).get_trace_json('t1'), pending['items'])
+
+  async def test_trace_fetch_retries_empty_results_and_runs_without_an_end_time(self) -> None:
+    root = _run('root')
+    with _LangSmith(_PROJECTS, _page(), _page({**root, 'end_time': None}), _page(root)).serve(), _no_sleep():
+      self.assertEqual(await LangSmithClient(_settings()).get_trace_json('t1'), [root])
 
   async def test_transient_errors_are_retried_and_other_errors_fail_at_once(self) -> None:
     langsmith = _LangSmith(

@@ -302,12 +302,11 @@ def _langsmith_time(value: Any) -> datetime:
 def _langsmith_payload(value: Any, wrapper_key: str) -> Any:
   """Unwrap ``{wrapper_key: value}``, the object in which LangSmith stores a payload that is not an object itself.
 
-  The LangSmith SDK stores a plain return value as ``{"output": value}``, and LangChain a plain input as
-  ``{"input": value}``. Unwrapped text that holds JSON is decoded, as for the other sources; other objects stay as
-  they are.
+  Preserve input text for exact prompt matching. Only wrapped outputs are decoded as JSON.
   """
   if isinstance(value, dict) and value.keys() == {wrapper_key}:
-    return decode_payload(value[wrapper_key])
+    payload = value[wrapper_key]
+    return decode_payload(payload) if wrapper_key == 'output' else payload
   return value
 
 

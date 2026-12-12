@@ -134,9 +134,11 @@ class TestTraceImport(unittest.TestCase):
     self.assertEqual(match_traces_to_samples([result], [self.first, self.second]), {self.first.id: 't1'})
 
   def test_langsmith_exports_bind_by_the_unwrapped_text_input_of_their_root_run(self) -> None:
-    result = normalize_imported_trace(LangSmithTraceAdapter(), langsmith_trace('t1', 'First question?'))
-
-    self.assertEqual(match_traces_to_samples([result], [self.first, self.second]), {self.first.id: 't1'})
+    for prompt in ('First question?', '42', '"Second question?"'):
+      with self.subTest(prompt=prompt):
+        first = self.first.model_copy(update={'input_prompt': prompt})
+        result = normalize_imported_trace(LangSmithTraceAdapter(), langsmith_trace('t1', prompt))
+        self.assertEqual(match_traces_to_samples([result], [first, self.second]), {first.id: 't1'})
 
   def test_invalid_records_and_files_raise_import_errors(self) -> None:
     broken = ImportedTrace(trace_id='t1', spans=[{'name': 'no span id'}])

@@ -61,6 +61,7 @@ class LangSmithClient:
       self._headers['X-Tenant-Id'] = config.workspace_id
     self._base_url = _api_base_url(config.endpoint)
     self._project_id: str | None = None
+    self._project_lock = asyncio.Lock()
 
   async def get_trace_id_by_request_id(self, request_id: str) -> str | None:
     """Resolve the trace whose root run holds ``request_id`` in its metadata, under the configured key.
@@ -92,7 +93,7 @@ class LangSmithClient:
     return None
 
   async def get_trace_json(self, trace_id: str) -> list[dict[str, Any]]:
-    """Fetch every run of a trace, again while a run is still pending or names a parent that LangSmith lacks.
+    """Retry an empty trace, an unfinished run or a missing parent.
 
     The LangSmith SDK sends a run when it starts and again when it ends. The last fetch is returned as it is, and
     normalization rejects a run that is still unfinished or a parent that is still missing.
@@ -106,7 +107,7 @@ class LangSmithClient:
       # Without a page size, LangSmith returns every run of the trace in one response.
       runs = _items(await self._request('GET', f'/api/v2/traces/{trace_id}/runs', operation, params=params), operation)
       unfinished = _unfinished(runs)
-      if not unfinished or attempt == attempts:
+      if (runs and not unfinished) or attempt == attempts:
         break
       delay = self._trace_fetch_backoff_seconds(attempt)
       logger.info(
@@ -151,7 +152,9 @@ class LangSmithClient:
 
   async def _resolve_project_id(self) -> str:
     """Look up the configured project's ID once: LangSmith's v2 API names projects by ID only."""
-    if self._project_id is None:
+    async with self._project_lock:
+      if self._project_id is not None:
+        return self._project_id
       projects = await self._request(
         'GET', self._PROJECTS_PATH, 'resolve_project', params={'name': self.config.project, 'limit': 1}
       )
@@ -212,6 +215,6 @@ def _items(body: Any, operation: str) -> list[dict[str, Any]]:
 def _unfinished(runs: list[dict[str, Any]]) -> list[str]:
   """IDs of the runs still pending, and of the parents that runs name but that were not returned."""
   ids = {run.get('id') for run in runs}
-  pending = {str(run.get('id')) for run in runs if run.get('status') == 'PENDING'}
+  pending = {str(run.get('id')) for run in runs if run.get('status') == 'PENDING' or run.get('end_time') is None}
   parents = {str(run['parent_run_ids'][-1]) for run in runs if run.get('parent_run_ids')}
   return sorted(pending | (parents - ids))
