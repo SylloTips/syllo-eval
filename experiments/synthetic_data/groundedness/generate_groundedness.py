@@ -1,8 +1,9 @@
 """Groundedness: runs whose answers are fully, partly or not at all grounded in the documents that the agent read.
 
-Humans judge each claim of an answer against the retrieved documents; Syllo-eval's groundedness metric does the same.
-The plan fixes the share of each label and, within each label, the size of the answer, the kind of ungrounded claims,
-what the searches return, the difficulty and whether the answer cites its sources.
+People judge each claim that the notes list against the retrieved documents; Syllo-eval's groundedness metric finds
+the claims itself and does the same. The plan fixes the share of each label and, within each label, the size of the
+answer, the kind of ungrounded claims, what the searches return, the difficulty and whether the answer cites its
+sources.
 
     poetry run python synthetic_data/groundedness/generate_groundedness.py --dry-run
 """
@@ -14,7 +15,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from synthgen.content import GeneratedRun, ResolvedRun, citation_problems, retrieved_refs
-from synthgen.dataset import Dataset, main
+from synthgen.dataset import Dataset, main, numbered
 from synthgen.quotas import Row, assign, finish, rows_for
 
 TOTAL = 100
@@ -106,9 +107,12 @@ class Groundedness(Dataset):
     grounded = sum(claim.grounded for claim in run.claims)
     return {
       'label': row['label'],
-      'claims': [claim.model_dump() for claim in run.claims],
+      'claims': numbered(claim.model_dump() for claim in run.claims),
       'grounded_share': grounded / len(run.claims) if run.claims else None,
     }
+
+  def claims(self, row: Row, run: GroundednessRun, resolved: ResolvedRun) -> list[dict[str, Any]]:
+    return numbered({'claim': claim.claim} for claim in run.claims)
 
 
 def _departs(row: Row) -> bool:

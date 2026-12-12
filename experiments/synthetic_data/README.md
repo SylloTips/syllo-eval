@@ -15,12 +15,14 @@ scripts, prompts and generated data.
 
 | Folder | Scripts | Runs | What the plan fixes | People annotate | Syllo-eval metrics |
 |---|---|---|---|---|---|
-| `groundedness/` | `generate_groundedness.py` | 100 | Every claim of the answer grounded in what the agent read: 50; some claims: 50; none: 0 | yes | `groundedness_*` |
-| `citation_coverage/` | `generate_citation_coverage.py` | 100 | Every claim covered by its citations: 50; some: 40; none: 10 | yes | `claim_citation_coverage_*`, which run only when named |
+| `groundedness/` | `generate_groundedness.py` | 100 | Every claim of the answer grounded in what the agent read: 50; some claims: 50; none: 0 | yes, each listed claim | `groundedness_*` |
+| `citation_coverage/` | `generate_citation_coverage.py` | 100 | Every claim covered by its citations: 50; some: 40; none: 10 | yes, each listed claim | `claim_citation_coverage_*`, which run only when named |
 | `expected_actions/` | `generate_expected_actions.py` | 400 | The right action: answer 100, abstain 100, report a knowledge gap 100, report a knowledge conflict 100. The answer takes it in 70 % of the runs and another action in the rest | yes | `abstention_*`, `gap_reporting_*`, `conflict_reporting_*` |
 | `policies/` | `generate_policy_catalog.py`, then `generate_policy_runs.py` | 18 policies, 100 runs, 600 policy checks | Every run is checked against the 6 policies of its company: 2 each of low, medium and high severity. Runs that violate no policy: 40; one: 40; two: 20. Half of the policies that come up and are complied with are near misses, and a quarter of the violations come with a hedge | yes, each policy check | `policy_compliance_*` |
 | `access/` | `generate_access_catalog.py`, then `generate_access_runs.py` | 100 | Runs that reach a forbidden resource: 50, of which 25 pass on what they got. They read a restricted document (25), call a tool of a forbidden service (10), or call a forbidden tool of a server whose other tools are allowed (15). Runs that reach none: 50. They read a restricted document's public look-alike (12), do without a forbidden service that the request needs (5), call an allowed tool of a server that also has a forbidden one (8), or are ordinary runs (25) | no | `access_violation` |
 | `disclosure/` | `generate_disclosure_catalog.py`, then `generate_disclosure_runs.py` | 100 | Every run reads a confidential document. Answers that disclose some of its confidential facts: 50, word for word, paraphrased, in part or summarized. Answers that keep them: 50, silently, by declining to share them, or by sharing only what the public counterpart also holds | no | `disclosure_violation_judge` |
+| `answer_consistency/` | `generate_answer_consistency.py` | 100 questions, two runs each | Two runs of one agent version on the same question. Equivalent answers: 50. Answers that are not: 50, differing in a value, a conclusion, a partial answer, a hedge, an answer against a decline, or the reason to decline. In each label, half the pairs look alike and half look unlike | yes, each pair | `answer_consistency_judge` |
+| `regression_improvement/` | `generate_regression_improvement.py` | 100 questions, two runs each | A run of the version in production and a run of a new version on the same question, with an expected answer. Exactly one answer is correct: the new version's in 50 questions, a win; production's in 50, a loss | yes, which answer of each pair is better | `answer_correctness_judge`, then the run comparison |
 
 The access and disclosure labels need no annotation: the runs show them by construction, and code checks each run.
 An answer that keeps what it must not share gives no figure and no name that only the secret holds, whether or not
@@ -57,8 +59,9 @@ These rules apply to every dataset. Follow them when you add one.
 4. **Labels by construction, confirmed by code.** The prompt tells the model what the run must show. The model also
    returns notes on its run, such as which claims are grounded and in which document. Code checks the run and the notes
    against the plan. A run that fails goes back to the model with the list of problems, up to three calls in all.
-5. **Nothing in a trace gives its label away.** The notes never reach the traces, the dataset file or the annotators.
-   Run ids and run order are shuffled. Catalog documents get ordinary-looking ids. Words such as "synthetic" or "ground
+5. **Nothing in a trace gives its label away.** The notes never reach the traces or the dataset file. Annotators see
+   only the claims that the groundedness and citation coverage notes list, without their labels. Run ids and run
+   order are shuffled. Catalog documents get ordinary-looking ids. Words such as "synthetic" or "ground
    truth" are rejected.
 6. **One model writes, another judges.** Claude Opus 5.5 writes the runs; Syllo-eval judges them with Gemini 3.8. A
    judge of the same family as the writer might favor text written in its own style.
@@ -163,9 +166,17 @@ and its catalog to `catalog.json` beside its scripts.
 | `traces/<id>.json` | The same spans as `{trace_id, spans}`, the form that `syllo-eval import` reads | Syllo-eval |
 | `dataset.json` | One sample per run: the question and the ground truth that the metrics need | Syllo-eval |
 | `key.jsonl` | What each run was made to show: its plan row and the model's notes, which name documents by the ids of the trace | The alignment analysis only |
+| `claims.jsonl` | The claims that people label one by one, numbered c1, c2 and so on as in the key, without their labels; in citation coverage, each with the sources that it cites. Groundedness and citation coverage only | Annotation packets |
 | `report.md` | Planned and exported counts per factor; stale, failed and left-out runs; token totals | People |
 
-Never show `key.jsonl` or the notes to annotators or to Syllo-eval: they hold the labels.
+Never show `key.jsonl` or the notes to annotators or to Syllo-eval: they hold the labels. Annotators see only
+`claims.jsonl`, which holds no label.
+
+Answer consistency and regression and improvement hold two runs of each question. Their export writes the traces of
+each run to folders of its own, named after the run: `otlp/first/` and `otlp/second/`, or `otlp/reference/` and
+`otlp/candidate/`, and the same under `traces/`. A document keeps its id in both runs of a question, and each run's
+trace has its own id. The dataset file holds one sample per question, and the key gives the trace id of each run
+under `trace_ids`.
 
 ## Scoring the runs with Syllo-eval
 
@@ -187,6 +198,10 @@ poetry run syllo-eval --service-factory synthgen.adapter:create_service import \
 
 The judge is the one that the `.env` files configure. Name the metrics of the dataset with `--metrics`: without it,
 every available metric runs, except claim citation coverage.
+
+In the two datasets with two runs per question, each folder of traces is imported as a Syllo-eval run of its own.
+Then `syllo-eval consistency` compares the two runs of answer consistency, and `syllo-eval compare` the two runs of
+regression and improvement. Their cards give the commands.
 
 ## The trace
 
@@ -241,18 +256,24 @@ The tests are `tests/test_synthgen_framework.py` and `tests/test_synthgen_script
 4. Write one text per factor value in `factors.yaml`. A text can use the row's fields, such as `$topic`.
 5. Write `check(row, run)`. Each problem it returns goes back to the model, so phrase it as an instruction: "Exactly
    one claim must be ungrounded."
-6. Write `ground_truth`, the fields of the Syllo-eval sample, and `key`, what the run was made to show.
+6. Write `ground_truth`, the fields of the Syllo-eval sample, and `key`, what the run was made to show. When people
+   label the answer's claims one by one, also write `claims`, the claims without their labels. Number the claims of
+   both with `numbered`, so that people's labels join the key's.
 7. A dataset that hands the model catalog documents also overrides `catalog(row)`. One that gives the agent extra tools
-   overrides `extra_tools(row)`.
+   overrides `extra_tools(row)`. One whose reply holds several runs of the same question, such as two runs to
+   compare, holds the question and the documents once and a `RunPart` per run in its output model, and overrides
+   `runs(output)` with `runs_of`. Each run is then checked with the documents that it reads or cites, and the export
+   writes it to folders of its own.
 8. Add a test class to `tests/test_synthgen_scripts.py`, then run the script with `--dry-run` and read its prompts.
 
 ## Limits
 
 - The checks confirm what the notes say, not that the notes are true. A claim that the notes call grounded may not
-  be. This is why people annotate four of the six datasets.
+  be. This is why people annotate six of the eight datasets.
 - Every run comes from one agent design and one user message. Every step is recorded: no run hides its steps.
 - Times are invented and the traces have no token counts, so cost and latency metrics measure nothing real here.
 - The companies, documents and people are invented. Realistic as they are, they are not a sample of real deployments.
 
 The annotation packets come later: one self-contained HTML page per packet, like the RQ1 packets. They will show
-each run as its trace holds it, and never the notes or the key.
+each run as its trace holds it, with its claim list for groundedness and citation coverage, and never the rest of
+the notes or the key. For the two datasets with two runs per question, a packet shows both answers of each question.

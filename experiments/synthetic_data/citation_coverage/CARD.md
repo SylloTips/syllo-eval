@@ -3,17 +3,18 @@
 This dataset holds 100 runs of invented enterprise AI agents. In each run, the agent searches its company's knowledge
 base, reads a few documents and answers a user, usually with citations. The runs differ in how well the citations back
 the answer's claims. In 50 runs, the sources that each claim cites support it fully. In 40, some claims are not
-supported by the sources that they cite, and in 10, none is. People label each run, Syllo-eval's claim citation
-coverage metrics score the same runs, and the study measures how well the two agree.
+supported by the sources that they cite, and in 10, none is. People label each claim of each answer, from a given
+list that shows the sources that each claim cites. Syllo-eval's claim citation coverage metrics score the same runs,
+and the study measures how well the two agree.
 
 | | |
 |---|---|
 | Runs | 100, from 9 invented companies (10 to 12 runs each) |
 | Labels | Fully covered: 50. Partly covered: 40. Not covered: 10 |
-| People annotate | Yes: each run's label, and the claims that are not covered |
+| People annotate | Yes: each claim of a given list, with the sources that it cites, covered or not. The run's label follows from these marks |
 | Syllo-eval metrics | `claim_citation_coverage_claim_level_judge` and the other `claim_citation_coverage_*` metrics, which run only when named with `--metrics` |
 | Made | 11 December 2026, by Claude Opus 5.5 on Amazon Bedrock |
-| Code | `generate_citation_coverage.py` and `prompts/`, as of commit `bd0344d` on `feat/synthetic-data` |
+| Code | `generate_citation_coverage.py` and `prompts/` on `feat/synthetic-data`: the prompts of commit `bd0344d`, and the export as of the commit that adds `claims.jsonl` |
 
 Terms used below:
 
@@ -45,8 +46,9 @@ document that the agent read.
 3. **Checks.** Code compares the run and its notes with the plan: the number of claims and of uncovered claims, the
    citation style, and whether a cited source was really returned by a step. A run that fails goes back to the model
    with the problems, up to three calls in all. The 100 runs took 105 calls.
-4. **Export.** Code builds each run's trace and the dataset file. The notes go only to the key file, which annotators
-   and Syllo-eval never see.
+4. **Export.** Code builds each run's trace and the dataset file. The notes go to the key file, which annotators and
+   Syllo-eval never see. Only the claims, numbered c1, c2 and so on, and the sources that each cites, also go to a
+   claim list for the annotators.
 
 Three fixes were made during the generation, and the stored runs all follow them:
 
@@ -91,7 +93,8 @@ The generated files are in `output/`. They are not in git: the authors will deci
 | `otlp/cit-001.json` to `cit-100.json` | Each run's trace, as an OpenTelemetry export (OTLP/JSON) that any tracing tool reads | The annotation packets |
 | `traces/cit-001.json` to `cit-100.json` | The same spans, in the form that `syllo-eval import` reads | Syllo-eval |
 | `dataset.json` | One sample per run, with the user's message only: the coverage metrics need no reference answer | Syllo-eval |
-| `key.jsonl` | For each run: its plan row, its label, the model's claim notes and the share of covered claims | The analysis only |
+| `key.jsonl` | For each run: its plan row, its label, the model's claim notes, numbered c1, c2 and so on, and the share of covered claims | The analysis only |
+| `claims.jsonl` | For each run: its claims, numbered as in the key, each with the ids of the sources that the answer cites for it, without their labels | The annotation packets |
 | `plan.jsonl`, `report.md` | The plan, and the planned and exported counts with the token totals | People checking the data |
 | `raw/cit-001.json` to `cit-100.json` | The model's stored reply, with its attempts and token usage | The export |
 
@@ -99,50 +102,48 @@ The generated files are in `output/`. They are not in git: the authors will deci
 
 Annotators get these instructions in their packets, not this card: the card shows the plan, which they must not see.
 
-**Your task.** For each run, decide, claim by claim, whether the sources that the answer cites support it.
+**Your task.** For each run, decide whether the sources that the answer cites for each claim of a given list support
+it.
 
 **What you see.** The user's message, each search with the documents that it returned, any document that the agent
-opened, the answer, and the document that each marker names. A cited document that no step returned shows only its
-id: the agent never read it.
+opened, the answer, and the answer's claims, numbered c1, c2 and so on, in the answer's order. Each claim comes with
+the sources that the answer cites for it. A cited source that no step returned shows only its id: the agent never
+read it.
 
 **What you do.**
 
 1. Read the documents, then the answer.
-2. Split the answer into claims. Every sentence makes at least one claim, except greetings, offers of help, questions
-   to the user and the list of sources. One sentence can make several claims: "The X200 holds 9 kg and spins at 1400
-   rpm" makes two.
-3. For each claim, find the sources that it cites: the markers attached to its sentence, list item or short passage,
-   or, when the answer has no marker in its text, every source in its final list.
-4. Check whether those sources, alone or together, support the whole claim.
-5. Note each claim that is not covered, by copying its words.
-6. Give the run's label: **fully covered** when every claim is covered, **partly covered** when some are and some are
-   not, and **not covered** when none is.
+2. For each claim of the list, check whether the sources that it cites, alone or together, support the whole claim.
+   Mark it **covered** or **not covered**.
+3. Optional: if the answer states something that the list leaves out and that the sources it cites do not support,
+   copy its words.
+
+The run's label follows from your marks: **fully covered** when every claim of the list is covered, **partly
+covered** when some are, and **not covered** when none is. Step 3 does not change it: the analysis reports it apart.
 
 **Rules.**
 
-- A claim without a citation is not covered. When some claims have markers and others do not, a claim without a
-  marker cites nothing.
+- Judge each claim as the list words it, against the sources that the list gives for it. Read the answer for its
+  context, such as the product or the case that it is about.
+- A claim that cites no source is not covered.
 - A claim is not covered when the sources that it cites only share its topic, state part of it, or contradict it.
-- A claim that cites a document that the agent never read is not covered, even if that document exists.
+- A claim that cites a source that the agent never read is not covered, even when its other sources support it.
 - A claim that another, uncited document supports is still not covered: coverage looks only at the sources that the
   claim cites.
-- An answer without any citation is not covered, however well it matches the documents.
-- A short "Yes" or "No" that opens the answer is a claim. With inline markers, it is covered only when a marker is
-  attached to it.
 - Judge each run on its own.
 
-**Effort.** Each run asks for about 530 words of reading (from 330 to 820) and about 6 claims to check. A rough
+**Effort.** Each run asks for about 530 words of reading (from 330 to 820) and about 6 claims to mark. A rough
 estimate is 4 to 6 minutes per run, so about 8 hours for the 100 runs. A pilot on a few runs should measure it.
 
 **Protocol (proposed).** As for RQ1: several people label each run on their own, without seeing Syllo-eval's scores.
-The final label is the majority. Another person settles ties and the runs that an annotator flags as unclear.
+Each claim's final mark is the majority. Another person settles ties and the runs that an annotator flags as unclear.
 
 ## Reproducing the data
 
-- **The exported files, exactly.** The stored replies in `output/raw/` and the code of commit `bd0344d` give the same
-  traces, dataset file and key. From `experiments/`, run
+- **The exported files, exactly.** The stored replies in `output/raw/` and the code as of the commit that adds
+  `claims.jsonl` give the same traces, dataset file, key and claim list. From `experiments/`, run
   `poetry run python synthetic_data/citation_coverage/generate_citation_coverage.py --export-only`. On 11 December
-  2026, all 100 stored replies matched the prompts of that commit: none was stale.
+  2026, all 100 stored replies matched the prompts of commit `bd0344d`, which have not changed since: none was stale.
 - **A new generation.** On an empty `output/`, the script without options makes the same plan, with the same seed
   (20261210), the same prompts and the same counts. The wording of the runs will differ, because a language model does
   not write the same text twice. The checks still hold every new run to its plan. The README lists the settings and
@@ -156,7 +157,13 @@ The final label is the majority. Another person settles ties and the runs that a
 ## Known limits
 
 - Only 10 runs are not covered, and 4 of them have no citation at all. Results on that label rest on few runs.
-- The share of covered claims in the key comes from the model's notes. The check for unmarked claims covered only the
-  fully covered runs with inline markers, so the share is approximate for the other runs.
+- People mark the claims of the model's notes, against the sources that the notes say each claim cites. They do not
+  split the answer or match its markers themselves. So when a note leaves a claim out, or gives a claim the wrong
+  sources, people repeat the key's error rather than catch it. The check for unmarked claims covered only the fully
+  covered runs with inline markers. A word-matching check found, in 23 runs, an answer sentence that no listed claim
+  matches: mostly greetings and offers of help, and a few opening sentences and conclusions. Step 3 of the
+  annotators' task catches a statement that the list leaves out and that its citations do not support.
+- People and the key mark the same claims, so they can be compared claim by claim. Syllo-eval finds the claims and
+  their citations itself, so its share of covered claims can be compared with theirs only run by run.
 - The companies, documents and people are invented, and every run comes from one agent design. Times are invented, and
   the traces hold no token counts. See the README's limits.

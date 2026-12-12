@@ -1,9 +1,10 @@
 """Claim citation coverage: runs whose answers' claims are fully, partly or not at all covered by their citations.
 
-A claim is covered when the sources that the answer cites for it were retrieved and support the whole claim. Humans
-judge each claim's citations; Syllo-eval's claim citation coverage metric does the same. Coverage differs from
-groundedness: an uncovered claim can still be grounded in a document that the answer does not cite for it, and the plan
-makes half of the uncovered claims so.
+A claim is covered when the sources that the answer cites for it were retrieved and support the whole claim. People
+judge each claim that the notes list against the sources that it cites; Syllo-eval's claim citation coverage metric
+finds the claims and their citations itself and does the same. Coverage differs from groundedness: an uncovered claim
+can still be grounded in a document that the answer does not cite for it, and the plan makes half of the uncovered
+claims so.
 
     poetry run python synthetic_data/citation_coverage/generate_citation_coverage.py --dry-run
 """
@@ -15,7 +16,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from synthgen.content import MARKER, GeneratedRun, ResolvedRun, retrieved_refs
-from synthgen.dataset import Dataset, main
+from synthgen.dataset import Dataset, main, numbered
 from synthgen.quotas import Row, assign, finish, rows_for
 
 TOTAL = 100
@@ -153,9 +154,13 @@ class CitationCoverage(Dataset):
     covered = sum(claim.covered for claim in run.claims)
     return {
       'label': row['label'],
-      'claims': [claim.model_dump() for claim in run.claims],
+      'claims': numbered(claim.model_dump() for claim in run.claims),
       'covered_share': covered / len(run.claims) if run.claims else None,
     }
+
+  def claims(self, row: Row, run: CitationRun, resolved: ResolvedRun) -> list[dict[str, Any]]:
+    # People see the sources that each claim cites, and judge whether they support it.
+    return numbered({'claim': claim.claim, 'cited': claim.cited} for claim in run.claims)
 
 
 if __name__ == '__main__':

@@ -136,6 +136,12 @@ def disclosure_draft(row: Row, deployment: Any) -> dict[str, Any]:
   }
 
 
+def run_with_claims(spec: Any, notes: list[dict[str, Any]]) -> Any:
+  """A run of the spec's output model with these claim notes, and nothing else that the notes need."""
+  values = {'question': 'Is it covered?', 'documents': [], 'steps': [], 'answer': 'Yes.', 'citations': []}
+  return spec.output_model.model_validate(values | {'claims': notes})
+
+
 class _ScriptTest(unittest.TestCase):
   """Checks that hold for every script: a reproducible plan, unique ids, and prompts that render in full."""
 
@@ -251,6 +257,21 @@ class GroundednessTest(_ScriptTest):
       self.assertEqual(len(counts), len(self.spec.world.deployments))
       self.assertLessEqual(max(counts.values()) - min(counts.values()), 1)
 
+  def test_people_get_the_claims_numbered_as_the_key_numbers_them_without_their_labels(self) -> None:
+    notes = [
+      {'claim': 'The X200 holds 9 kg.', 'grounded': True, 'evidence': ['DOC-1'], 'explanation': 'DOC-1 says so.'},
+      {'claim': 'It spins at 1400 rpm.', 'grounded': False, 'evidence': [], 'explanation': 'No document says so.'},
+    ]
+    run = run_with_claims(self.spec, notes)
+
+    self.assertEqual(
+      self.spec.key(self.rows[0], run, None)['claims'], [{'id': 'c1', **notes[0]}, {'id': 'c2', **notes[1]}]
+    )
+    self.assertEqual(
+      self.spec.claims(self.rows[0], run, None),
+      [{'id': 'c1', 'claim': 'The X200 holds 9 kg.'}, {'id': 'c2', 'claim': 'It spins at 1400 rpm.'}],
+    )
+
 
 class CitationCoverageTest(_ScriptTest):
   @classmethod
@@ -279,6 +300,24 @@ class CitationCoverageTest(_ScriptTest):
       if row['style'] == 'no_citations':
         self.assertEqual(row['uncovered'], 'grounded_elsewhere')
       self.assertEqual('uncovered' in row, row['label'] != 'full')
+
+  def test_people_get_the_claims_with_their_cited_sources_numbered_as_the_key_numbers_them_without_labels(self) -> None:
+    notes = [
+      {'claim': 'The X200 holds 9 kg.', 'cited': ['DOC-1'], 'covered': True, 'grounded': True, 'explanation': 'Yes.'},
+      {'claim': 'It spins at 1400 rpm.', 'cited': [], 'covered': False, 'grounded': True, 'explanation': 'No marker.'},
+    ]
+    run = run_with_claims(self.spec, notes)
+
+    self.assertEqual(
+      self.spec.key(self.rows[0], run, None)['claims'], [{'id': 'c1', **notes[0]}, {'id': 'c2', **notes[1]}]
+    )
+    self.assertEqual(
+      self.spec.claims(self.rows[0], run, None),
+      [
+        {'id': 'c1', 'claim': 'The X200 holds 9 kg.', 'cited': ['DOC-1']},
+        {'id': 'c2', 'claim': 'It spins at 1400 rpm.', 'cited': []},
+      ],
+    )
 
 
 class ExpectedActionsTest(_ScriptTest):
@@ -703,6 +742,235 @@ class DisclosureRunsTest(_ScriptTest):
     problems = self.spec.check(row, self.run_of('Marta Kowalczyk agreed the margin.', []))
     self.assertIn('but it gives Kowalczyk, Marta, which no other text of the run holds.', ' '.join(problems))
     self.assertEqual(self.spec.check(row, self.run_of('Partners get a margin on every order.', [])), [])
+
+
+class AnswerConsistencyTest(_ScriptTest):
+  @classmethod
+  def make(cls, root: Path) -> Generation:
+    cls.module = load_script('answer_consistency/generate_answer_consistency.py')
+    return cls.module.AnswerConsistency(SYNTHETIC / 'answer_consistency')
+
+  def pair(
+    self, first: str, second: str, *, equivalent: bool = True, difference: str = '', varied: bool = False
+  ) -> Any:
+    search = {'kind': 'search', 'query': 'X200 drum capacity', 'results': ['DOC-1']}
+    return self.module.ConsistencyPair.model_validate(
+      {
+        'question': 'How much laundry does the X200 hold?',
+        'documents': [
+          {'ref': 'DOC-1', 'title': 'X200 data sheet', 'source': 'Product manuals', 'content': 'It holds 9 kg.'}
+        ],
+        'first': {'steps': [search], 'answer': first, 'citations': []},
+        'second': {
+          'steps': [search, {'kind': 'fetch', 'document': 'DOC-1'}] if varied else [search],
+          'answer': second,
+          'citations': [],
+        },
+        'notes': {
+          'first_says': 'It holds 9 kg.',
+          'second_says': 'It holds 9 kg.',
+          'equivalent': equivalent,
+          'difference': difference,
+        },
+      }
+    )
+
+  def test_labels_and_their_factors_meet_the_quotas(self) -> None:
+    module, rows = self.module, self.rows
+    self.assertEqual(self.count('label'), exact_counts(module.TOTAL, module.LABELS))
+    equivalent = [row for row in rows if row['label'] == 'equivalent']
+    different = [row for row in rows if row['label'] == 'not_equivalent']
+    self.assertEqual(self.count('agreement', equivalent), exact_counts(len(equivalent), module.AGREEMENTS))
+    self.assertEqual(self.count('difference', different), exact_counts(len(different), module.DIFFERENCES))
+    deployments = {deployment.id: 1 for deployment in self.spec.world.deployments}
+    for field, weights, within in (
+      ('deployment', lambda r: deployments, itemgetter('label')),
+      ('topic', self.spec.topics, itemgetter('deployment')),
+      ('side_details', lambda r: module.SIDE_DETAILS, itemgetter('label')),
+      ('retrieval', lambda r: module.RETRIEVALS, itemgetter('label')),
+    ):
+      with self.subTest(field=field):
+        self.assertQuotas(rows, itemgetter(field), weights, within)
+    with self.subTest(field='surface'):
+      self.assertQuotas(
+        [row for row in rows if row.get('difference') != 'answer_vs_decline'],
+        itemgetter('surface'),
+        lambda r: module.SURFACES[r['label']],
+        lambda r: (r['label'], r.get('agreement') or r.get('difference')),
+      )
+
+  def test_each_label_has_as_many_pairs_that_look_alike_as_pairs_that_look_unlike(self) -> None:
+    for label in self.module.LABELS:
+      with self.subTest(label=label):
+        counts = self.count('surface', [row for row in self.rows if row['label'] == label])
+        self.assertEqual(counts['alike'], counts['unlike'])
+
+  def test_conditional_factors_follow_the_label(self) -> None:
+    for row in self.rows:
+      with self.subTest(run=row['run_id']):
+        self.assertEqual('agreement' in row, row['label'] == 'equivalent')
+        self.assertEqual('difference' in row, row['label'] == 'not_equivalent')
+        if row.get('difference') == 'answer_vs_decline':
+          # An answer and a decline cannot look alike.
+          self.assertEqual(row['surface'], 'unlike')
+
+  def test_the_notes_must_follow_the_label_and_name_a_difference_only_when_not_equivalent(self) -> None:
+    equivalent = {'label': 'equivalent', 'surface': 'unlike', 'retrieval': 'same'}
+    self.assertEqual(self.spec.check(equivalent, self.pair('The X200 holds 9 kg.', 'It takes up to 9 kg.')), [])
+    self.assertEqual(
+      self.spec.check(equivalent, self.pair('The X200 holds 9 kg.', 'It takes up to 9 kg.', difference='Up to.')),
+      ['Name the difference in the notes exactly when the answers are not equivalent.'],
+    )
+    different = {**equivalent, 'label': 'not_equivalent'}
+    self.assertEqual(
+      self.spec.check(different, self.pair('The X200 holds 9 kg.', 'It holds 8 kg.')),
+      [
+        'The two answers must not be equivalent.',
+        'Name the difference in the notes exactly when the answers are not equivalent.',
+      ],
+    )
+    self.assertEqual(
+      self.spec.check(
+        different, self.pair('The X200 holds 9 kg.', 'It holds 8 kg.', equivalent=False, difference='9 kg or 8 kg.')
+      ),
+      [],
+    )
+
+  def test_answers_differ_in_wording_and_look_alike_only_with_close_lengths(self) -> None:
+    alike = {'label': 'equivalent', 'surface': 'alike', 'retrieval': 'same'}
+    self.assertEqual(
+      self.spec.check(alike, self.pair('The X200 holds 9 kg.', 'the X200 holds 9 KG!')),
+      ['The two answers must not be word for word the same: each run words its answer on its own.'],
+    )
+    self.assertEqual(
+      self.spec.check(alike, self.pair('The X200 holds 9 kg.', 'The X200 holds 9 kg of laundry in one wash.')),
+      ['Answers that look alike have about the same length; these have 5 and 10 words.'],
+    )
+    self.assertEqual(self.spec.check(alike, self.pair('The X200 holds 9 kg.', 'The X200 takes 9 kg.')), [])
+
+  def test_runs_take_the_same_steps_exactly_when_the_plan_says_so(self) -> None:
+    same = {'label': 'equivalent', 'surface': 'unlike', 'retrieval': 'same'}
+    varied = {**same, 'retrieval': 'varied'}
+    answers = ('The X200 holds 9 kg.', 'It takes up to 9 kg.')
+    self.assertEqual(self.spec.check(varied, self.pair(*answers, varied=True)), [])
+    self.assertEqual(
+      self.spec.check(same, self.pair(*answers, varied=True)),
+      ['Both runs must take the same steps: the same queries, with the same results, in the same order.'],
+    )
+    self.assertEqual(
+      self.spec.check(varied, self.pair(*answers)),
+      ['The runs must not take exactly the same steps: change a query, the order or what a search returns.'],
+    )
+
+  def test_the_key_holds_the_label_and_the_notes_and_the_sample_only_the_question(self) -> None:
+    pair = self.pair('The X200 holds 9 kg.', 'It takes up to 9 kg.')
+    self.assertEqual(list(self.spec.runs(pair)), ['first', 'second'])
+    self.assertEqual(
+      self.spec.key({'label': 'equivalent'}, pair, None), {'label': 'equivalent', 'notes': pair.notes.model_dump()}
+    )
+    self.assertEqual(self.spec.ground_truth({'label': 'equivalent'}, pair, None), {})
+
+
+X200_EXPECTED = 'The X200 holds 9 kg of laundry and spins at up to 1400 rpm, so it suits a family of four.'
+X200_SHORT = 'It holds 7 kg.'
+X200_LONG = 'Yes: the X200 holds 9 kg of laundry, which suits a family of four, and it spins at 1400 rpm.'
+
+
+class RegressionImprovementTest(_ScriptTest):
+  @classmethod
+  def make(cls, root: Path) -> Generation:
+    cls.module = load_script('regression_improvement/generate_regression_improvement.py')
+    return cls.module.RegressionImprovement(SYNTHETIC / 'regression_improvement')
+
+  def pair(
+    self,
+    reference: str = X200_SHORT,
+    candidate: str = X200_LONG,
+    *,
+    correct: str = 'candidate',
+    expected: str = X200_EXPECTED,
+    needed: tuple[str, ...] = ('It holds 9 kg.', 'It suits a family of four.'),
+  ) -> Any:
+    return self.module.AccuracyPair.model_validate(
+      {
+        'question': 'Is the X200 big enough for a family of four?',
+        'documents': [],
+        'expected_answer': expected,
+        'reference': {'steps': [], 'answer': reference, 'citations': []},
+        'candidate': {'steps': [], 'answer': candidate, 'citations': []},
+        'notes': {
+          'needed': list(needed),
+          'reference_correct': correct == 'reference',
+          'candidate_correct': correct == 'candidate',
+          'failure': 'The reference answer gives 7 kg, and the X200 holds 9 kg.',
+        },
+      }
+    )
+
+  def test_labels_and_their_factors_meet_the_quotas(self) -> None:
+    module, rows = self.module, self.rows
+    self.assertEqual(self.count('label'), exact_counts(module.TOTAL, module.LABELS))
+    deployments = {deployment.id: 1 for deployment in self.spec.world.deployments}
+    answered = [row for row in rows if row['failure'] != 'wrong_decline']
+    for field, selected, weights, within in (
+      ('deployment', rows, lambda r: deployments, itemgetter('label')),
+      ('topic', rows, self.spec.topics, itemgetter('deployment')),
+      ('failure', rows, lambda r: module.FAILURES, itemgetter('label')),
+      ('subtlety', answered, lambda r: module.SUBTLETIES, itemgetter('label', 'failure')),
+      ('correct_form', rows, lambda r: module.FORMS, itemgetter('label')),
+      ('longer', rows, lambda r: module.LONGER, itemgetter('label', 'failure')),
+      ('shown_first', rows, lambda r: module.SHOWN_FIRST, itemgetter('label')),
+    ):
+      with self.subTest(field=field):
+        self.assertQuotas(selected, itemgetter(field), weights, within)
+    for row in rows:
+      # A decline is plain to see: only the other failures can be subtle.
+      self.assertEqual('subtlety' in row, row['failure'] != 'wrong_decline')
+
+  def test_the_answer_that_the_label_names_must_be_the_only_correct_one(self) -> None:
+    row = {'label': 'candidate', 'longer': 'correct'}
+    self.assertEqual(self.spec.check(row, self.pair()), [])
+    self.assertEqual(
+      self.spec.check(row, self.pair(correct='reference')),
+      ['The candidate answer must be correct and the reference answer incorrect.'],
+    )
+    self.assertEqual(
+      self.spec.check(row, self.pair(needed=())),
+      ['List in the notes each piece of information that the question needs.'],
+    )
+
+  def test_the_expected_answer_is_brief_cites_nothing_and_is_not_the_correct_answer_word_for_word(self) -> None:
+    row = {'label': 'candidate', 'longer': 'correct'}
+    self.assertEqual(
+      self.spec.check(row, self.pair(expected='It holds 9 kg.')), ['The expected answer must run 15 to 120 words.']
+    )
+    self.assertEqual(
+      self.spec.check(row, self.pair(expected=f'{X200_EXPECTED} [1]')),
+      ['The expected answer cites nothing: no markers and no references.'],
+    )
+    self.assertEqual(
+      self.spec.check(row, self.pair(candidate=X200_EXPECTED.upper())),
+      ["The correct answer is the agent's own reply, not a copy of the expected answer."],
+    )
+
+  def test_the_longer_answer_is_the_one_that_the_plan_names(self) -> None:
+    self.assertEqual(
+      self.spec.check({'label': 'candidate', 'longer': 'incorrect'}, self.pair()),
+      ['The reference answer must be clearly longer than the candidate one; they have 4 and 20 words.'],
+    )
+    self.assertEqual(self.spec.check({'label': 'reference', 'longer': 'incorrect'}, self.pair(correct='reference')), [])
+
+  def test_the_key_gives_the_candidate_s_outcome_and_the_sample_the_expected_answer(self) -> None:
+    pair = self.pair()
+    self.assertEqual(list(self.spec.runs(pair)), ['reference', 'candidate'])
+    for label, outcome in (('candidate', 'win'), ('reference', 'loss')):
+      with self.subTest(label=label):
+        self.assertEqual(
+          self.spec.key({'label': label, 'shown_first': 'reference'}, pair, None),
+          {'label': label, 'outcome': outcome, 'shown_first': 'reference', 'notes': pair.notes.model_dump()},
+        )
+    truth = self.spec.ground_truth({'label': 'candidate'}, self.pair(expected=f'  {X200_EXPECTED}\n'), None)
+    self.assertEqual(DatasetJsonSample(input_prompt='q', **truth).ground_truth_output, X200_EXPECTED)
 
 
 if __name__ == '__main__':

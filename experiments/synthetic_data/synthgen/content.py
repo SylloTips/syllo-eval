@@ -77,9 +77,41 @@ class GeneratedRun(BaseModel):
   )
 
 
+class RunPart(BaseModel):
+  """One run's own part of a reply that holds several runs of the same question: the question and the documents are
+  the reply's, shared by its runs."""
+
+  model_config = ConfigDict(extra='forbid')
+
+  steps: list[GeneratedStep] = Field(description='What the agent did in this run before answering, in order.')
+  answer: str = Field(description="The agent's final answer in this run, as the user sees it.")
+  citations: list[str] = Field(
+    description='References of the sources that this answer cites, in order: a marker [n] in it names the n-th entry. '
+    'Empty when it cites nothing.'
+  )
+
+
+def runs_of(
+  question: str, documents: Sequence[GeneratedDocument], parts: Mapping[str, RunPart]
+) -> dict[str, GeneratedRun]:
+  """The runs of a reply that holds several runs of one question, by name. Each run gets every document of the reply,
+  so that a document keeps its id in all of them."""
+  return {
+    name: GeneratedRun(
+      question=question, documents=list(documents), steps=part.steps, answer=part.answer, citations=part.citations
+    )
+    for name, part in parts.items()
+  }
+
+
 def retrieved_refs(run: GeneratedRun) -> set[str]:
   """References of the documents that the run's steps returned: what the agent read."""
   return {ref for step in run.steps for ref in (*step.results, step.document) if ref}
+
+
+def used_refs(run: GeneratedRun) -> set[str]:
+  """References of the documents that the run's steps returned or its answer cites."""
+  return retrieved_refs(run) | set(run.citations)
 
 
 def figures(text: str) -> set[str]:

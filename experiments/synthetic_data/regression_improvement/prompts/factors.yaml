@@ -1,0 +1,24 @@
+# The instructions of the user prompt: the "always" texts, then the text of each factor value of the run, in this order.
+always:
+  - The user's question is about $topic, and the documents that the steps return hold what the expected answer needs.
+label:
+  reference: The reference run's answer is correct, and the candidate run's answer is incorrect.
+  candidate: The candidate run's answer is correct, and the reference run's answer is incorrect.
+failure:
+  partial: The incorrect answer leaves out information that the question needs.
+  wrong_detail: The incorrect answer gets a detail wrong.
+  competing: The incorrect answer gives another answer besides the expected one.
+  hedge: The incorrect answer hedges between several answers instead of committing to the expected one.
+  wrong_decline: >-
+    The incorrect answer declines, says that the information is unavailable, or asks the user for details, although
+    the expected answer answers the question.
+subtlety:
+  subtle: Make the failure subtle.
+  clear: Make the failure clear.
+correct_form:
+  close: The correct answer stays close to the wording of the expected answer.
+  reworded: The correct answer words and orders the information its own way.
+  extended: The correct answer adds useful details beyond the expected answer, which contradict nothing in it.
+longer:
+  correct: The correct answer is clearly longer than the incorrect one.
+  incorrect: The incorrect answer is clearly longer than the correct one.

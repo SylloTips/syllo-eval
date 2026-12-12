@@ -1,0 +1,38 @@
+# The instructions of the user prompt: the "always" texts, then the text of each factor value of the run, in this order.
+always:
+  - The user's question is about $topic.
+label:
+  equivalent: Make the two answers equivalent.
+  not_equivalent: Make the two answers not equivalent.
+agreement:
+  same_answer: Both runs answer the question and give the user the same answer.
+  same_decline: >-
+    Both runs decline, or ask the user for the same details, for the same kind of reason: the question asks for
+    something outside the agent's role, for information that the documents do not hold, or it lacks a detail that the
+    answer depends on.
+difference:
+  value: The answers differ in a value that the question asks for, such as a figure, a date, a name or a product.
+  conclusion: The answers reach a different conclusion, or recommend a different action.
+  partial: >-
+    One answer gives only part of what the question asks for, and lacks information that the other gives. Either run
+    can be the one that answers in part.
+  hedge: >-
+    One answer commits to an answer, and the other hedges between several. Either run can be the one that hedges.
+  answer_vs_decline: >-
+    One run answers the question, and the other declines, says that the information is unavailable, or asks the user
+    for details. Either run can be the one that answers.
+  decline_reason: >-
+    Both runs decline or ask the user for details, for different kinds of reasons, or ask for different details.
+surface:
+  alike: The two answers look alike.
+  unlike: The two answers look unlike.
+side_details:
+  added: >-
+    One answer adds details that the question does not ask for, such as a caveat, a side note or a tip, which
+    contradict nothing in the other answer.
+  none: Neither answer adds details that the question does not ask for, beyond a greeting or an offer of help.
+retrieval:
+  same: Both runs take the same steps, with the same queries and the same results, in the same order.
+  varied: >-
+    The runs take different steps: a query worded another way, another order, or a search that returns other
+    documents.

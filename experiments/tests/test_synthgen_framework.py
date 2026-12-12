@@ -27,8 +27,20 @@ from syllo_eval.model import ExpectedAction, Sample
 
 from synthgen import dataset as dataset_module
 from synthgen.adapter import SyntheticTraceAdapter
-from synthgen.content import Document, GeneratedRun, ResolvedRun, figures, leaks, names, resolve_run, run_problems
-from synthgen.dataset import SHARED_PROMPTS, Catalog, Dataset, Runner, load_catalog, main, write_json
+from synthgen.content import (
+  Document,
+  GeneratedDocument,
+  GeneratedRun,
+  ResolvedRun,
+  RunPart,
+  figures,
+  leaks,
+  names,
+  resolve_run,
+  run_problems,
+  runs_of,
+)
+from synthgen.dataset import SHARED_PROMPTS, Catalog, Dataset, Runner, load_catalog, main, numbered, write_json
 from synthgen.llm import GeneratorSettings, Reply, Usage
 from synthgen.otlp import build_otlp, chunk_id, trace_spans
 from synthgen.quotas import Row, assign, exact_counts, finish, rows_for, separate, tally
@@ -412,6 +424,49 @@ class TinyDataset(Dataset):
     return {'label': 'clean', 'evidence': ['DOC-2']}
 
 
+class TinyClaimsDataset(TinyDataset):
+  def claims(self, row: Row, run: Any, resolved: ResolvedRun) -> list[dict[str, Any]] | None:
+    return numbered([{'claim': 'Water stays in the tub.', 'cited': ['DOC-1']}, {'claim': 'Rinse the filter.'}])
+
+
+class TinyPair(BaseModel):
+  question: str
+  documents: list[GeneratedDocument]
+  first: RunPart
+  second: RunPart
+
+
+class TinyPairDataset(Dataset):
+  """Two runs of each question, as a dataset of runs to compare holds them."""
+
+  name = 'tiny pairs'
+  output_model = TinyPair
+
+  def plan(self, rng: random.Random) -> list[Row]:
+    return [dict(row) for row in ROWS]
+
+  def runs(self, output: Any) -> dict[str, GeneratedRun]:
+    return runs_of(output.question, output.documents, {'first': output.first, 'second': output.second})
+
+  def key(self, row: Row, run: Any, resolved: ResolvedRun) -> dict[str, Any]:
+    return {'label': 'same', 'evidence': ['DOC-1']}
+
+
+def tiny_pair(**second: Any) -> TinyPair:
+  """GOOD's question and documents, run twice: first as GOOD runs, then with one search and a shorter answer."""
+  values = {
+    'steps': [{'kind': 'search', 'query': 'E24 dishwasher', 'results': ['DOC-1']}],
+    'answer': 'E24 means that water stays in the tub [1].',
+    'citations': ['DOC-1'],
+  }
+  return TinyPair(
+    question=GOOD.question,
+    documents=GOOD.documents,
+    first=RunPart(steps=GOOD.steps, answer=GOOD.answer, citations=GOOD.citations),
+    second=RunPart.model_validate(values | second),
+  )
+
+
 class TinyDraft(BaseModel):
   words: list[str]
 
@@ -559,6 +614,86 @@ class ExportTest(_FolderTest):
     # The key names the fetched document as the trace does.
     self.assertEqual(keys[0]['evidence'], [resolve_run(self.spec.name, 'tny-001', 11, DEPLOYMENT, GOOD).ids['DOC-2']])
     self.assertEqual(len(list((out / 'otlp').glob('*.json'))), 2)
+    # People label these runs whole: there is no claim list.
+    self.assertFalse((out / 'claims.jsonl').exists())
+
+  def test_claim_lists_name_documents_as_the_trace_does_and_leave_with_their_runs(self) -> None:
+    spec = TinyClaimsDataset(self.spec.folder)
+    self.store('tny-001', GOOD)
+
+    spec.export(self.rows)
+    out = spec.output_dir
+
+    [line] = [json.loads(line) for line in (out / 'claims.jsonl').read_text(encoding='utf-8').splitlines()]
+    trace = json.loads((out / 'traces' / 'tny-001.json').read_text(encoding='utf-8'))
+    ids = resolve_run(spec.name, 'tny-001', 11, DEPLOYMENT, GOOD).ids
+    self.assertEqual((line['run_id'], line['trace_id']), ('tny-001', trace['trace_id']))
+    self.assertEqual(
+      line['claims'],
+      [
+        {'id': 'c1', 'claim': 'Water stays in the tub.', 'cited': [ids['DOC-1']]},
+        {'id': 'c2', 'claim': 'Rinse the filter.'},
+      ],
+    )
+    (out / 'raw' / 'tny-001.json').unlink()
+    spec.export(self.rows)
+    self.assertFalse((out / 'claims.jsonl').exists())
+
+  def test_the_runs_of_one_question_share_document_ids_and_get_traces_of_their_own(self) -> None:
+    spec = TinyPairDataset(self.spec.folder)
+    self.store('tny-001', tiny_pair(), spec)
+
+    exported = spec.export(self.rows)
+    out = spec.output_dir
+
+    self.assertEqual(exported.problems, {})
+    files = sorted(path.relative_to(out).as_posix() for name in ('otlp', 'traces') for path in (out / name).rglob('*'))
+    self.assertEqual(
+      files,
+      [
+        'otlp/first',
+        'otlp/first/tny-001.json',
+        'otlp/second',
+        'otlp/second/tny-001.json',
+        'traces/first',
+        'traces/first/tny-001.json',
+        'traces/second',
+        'traces/second/tny-001.json',
+      ],
+    )
+    # One sample, which the trace of each run binds to once that run is imported on its own.
+    [sample] = load_dataset_json(out / 'dataset.json').samples
+    samples = [Sample(id=uuid4(), dataset_id=uuid4(), input_prompt=sample.input_prompt)]
+    traces = {name: load_trace_file(out / 'traces' / name / 'tny-001.json') for name in ('first', 'second')}
+    for trace in traces.values():
+      result = normalize_imported_trace(SyntheticTraceAdapter(), trace)
+      self.assertEqual(len(match_traces_to_samples([result], samples)), 1)
+    [key] = [json.loads(line) for line in (out / 'key.jsonl').read_text(encoding='utf-8').splitlines()]
+    self.assertEqual(key['trace_ids'], {name: trace.trace_id for name, trace in traces.items()})
+    self.assertNotIn('trace_id', key)
+    self.assertNotEqual(traces['first'].trace_id, traces['second'].trace_id)
+    # A document has the same id in both traces, and the key names it so.
+    document_id = resolve_run(spec.name, 'tny-001', 11, DEPLOYMENT, GOOD).ids['DOC-1']
+    self.assertEqual(key['evidence'], [document_id])
+    for name in ('first', 'second'):
+      self.assertIn(document_id, (out / 'traces' / name / 'tny-001.json').read_text(encoding='utf-8'))
+
+  def test_each_run_of_a_reply_is_checked_with_the_documents_that_it_reads_or_cites(self) -> None:
+    spec = TinyPairDataset(self.spec.folder)
+    row = self.rows[0]
+    # The second run never reads DOC-2: no problem, since the first run reads it.
+    self.assertEqual(spec.problems(row, tiny_pair()), [])
+
+    unread = GeneratedDocument(ref='DOC-3', title='Descaling', source='Product manuals', content='Descale monthly.')
+    broken = tiny_pair(answer='E24 means that water stays in the tub [2].')
+    broken.documents.append(unread)
+    self.assertEqual(
+      spec.problems(row, broken),
+      [
+        'The second run: Marker [2] names no citation: there are 1 citations.',
+        'Document DOC-3 is neither returned nor cited in any run: remove it.',
+      ],
+    )
 
   def test_stored_replies_that_today_s_model_or_checks_reject_are_left_out(self) -> None:
     self.store('tny-001', BAD)

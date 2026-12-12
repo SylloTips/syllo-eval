@@ -26,7 +26,7 @@ import json
 import logging
 import random
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -41,7 +41,7 @@ from syllo_eval.datasets.model import DatasetJsonPayload, DatasetJsonSample
 from syllo_eval.settings import load_settings_env
 
 from synthgen.adapter import SyntheticTraceAdapter
-from synthgen.content import Document, GeneratedRun, ResolvedRun, resolve_run, run_problems
+from synthgen.content import Document, GeneratedRun, ResolvedRun, resolve_run, run_problems, used_refs
 from synthgen.llm import ClaudeGenerator, Generator, GeneratorSettings, Usage, schema_text
 from synthgen.otlp import build_otlp, trace_spans
 from synthgen.quotas import Row, tally
@@ -163,9 +163,10 @@ class Generation:
 
 
 class Dataset(Generation):
-  """Runs that become traces. Override ``ground_truth``, and ``catalog`` for runs that read catalog documents."""
+  """Runs that become traces. Override ``ground_truth``, ``catalog`` for runs that read catalog documents, ``claims``
+  for runs whose claims people label one by one, and ``runs`` for replies that hold several runs of one question."""
 
-  output_model: ClassVar[type[GeneratedRun]] = GeneratedRun
+  output_model: ClassVar[type[BaseModel]] = GeneratedRun
 
   def prompt_values(self, row: Row) -> dict[str, str]:
     return {'catalog': render_catalog(self.catalog(row))}
@@ -174,16 +175,37 @@ class Dataset(Generation):
     """The catalog documents that the run may read, by reference: CAT-1, CAT-2, ..."""
     return {}
 
-  def problems(self, row: Row, output: BaseModel) -> list[str]:
+  def runs(self, output: Any) -> dict[str, GeneratedRun]:
+    """The runs that a reply holds, by name: one unnamed run, unless the reply holds several runs of the same question,
+    such as two runs to compare. Then each run gets the reply's documents, and the export writes it to its own
+    folders, otlp/<name>/ and traces/<name>/, ready to be imported as a run of its own."""
     assert isinstance(output, GeneratedRun)
+    return {'': output}
+
+  def problems(self, row: Row, output: BaseModel) -> list[str]:
     deployment = self.world.get(row['deployment'])
-    shared = run_problems(output, deployment, tuple(self.catalog(row)), self.extra_tools(row))
-    if not self.uses_tools and any(step.kind == 'tool' for step in output.steps):
-      shared.append('The agent has no tools in these runs: it only searches and opens documents.')
+    runs = self.runs(output)
+    shared: list[str] = []
+    for name, run in runs.items():
+      if len(runs) > 1:
+        # The runs share the reply's documents: each is checked with those that it reads or cites.
+        used = used_refs(run)
+        run = run.model_copy(update={'documents': [document for document in run.documents if document.ref in used]})
+      found = run_problems(run, deployment, tuple(self.catalog(row)), self.extra_tools(row))
+      if not self.uses_tools and any(step.kind == 'tool' for step in run.steps):
+        found.append('The agent has no tools in these runs: it only searches and opens documents.')
+      shared += [f'The {name} run: {problem}' if name else problem for problem in found]
+    if len(runs) > 1:
+      used = set().union(*map(used_refs, runs.values()))
+      documents = next(iter(runs.values())).documents
+      shared += [
+        f'Document {d.ref} is neither returned nor cited in any run: remove it.' for d in documents if d.ref not in used
+      ]
     return shared + self.check(row, output)
 
   def ground_truth(self, row: Row, run: Any, resolved: ResolvedRun) -> dict[str, Any]:
-    """The ground truth fields of the run's Syllo-eval dataset sample, besides its prompt."""
+    """The ground truth fields of the run's Syllo-eval dataset sample, besides its prompt. ``run`` is the reply and
+    ``resolved`` its first run, when the reply holds several."""
     return {}
 
   def key(self, row: Row, run: Any, resolved: ResolvedRun) -> dict[str, Any]:
@@ -191,52 +213,90 @@ class Dataset(Generation):
     replaces each reference in it, such as DOC-1, by its document's id, as the trace shows it."""
     return {}
 
+  def claims(self, row: Row, run: Any, resolved: ResolvedRun) -> list[dict[str, Any]] | None:
+    """The claims of the answer that people label one by one, numbered as the key numbers them and without their
+    labels, or None when people label the whole run. The export lists them in claims.jsonl, with references replaced
+    as in the key."""
+    return None
+
   def export(self, rows: Sequence[Row], force: bool = False) -> Exported:
-    """Write each run's trace, the Syllo-eval dataset file and the key, from the stored replies."""
+    """Write each run's trace, the Syllo-eval dataset file, the key and any claim lists, from the stored replies."""
     out = self.output_dir
     adapter = SyntheticTraceAdapter()
     exported = Exported()
     samples: list[DatasetJsonSample] = []
     keys: list[dict[str, Any]] = []
+    claim_lists: list[dict[str, Any]] = []
     questions: dict[str, str] = {}
     for directory in ('otlp', 'traces'):
-      for path in (out / directory).glob('*.json'):
+      for path in (out / directory).rglob('*.json'):
         path.unlink()
     for row in rows:
       run_id = row['run_id']
-      run, found = self.checked_output(row)
+      output, found = self.checked_output(row)
       if found:
         exported.problems[run_id] = found
         continue
-      if run is None:
+      if output is None:
         continue
       deployment = self.world.get(row['deployment'])
-      resolved = resolve_run(self.name, run_id, row['seed'], deployment, run, self.catalog(row))
-      if (first := questions.setdefault(resolved.question, run_id)) != run_id:
+      # The runs of one reply share its run id, so a document keeps its id in all of them; their names give each
+      # its own trace id, and their seeds their own times.
+      resolved = {
+        name: resolve_run(
+          f'{self.name}/{name}' if name else self.name,
+          run_id,
+          row['seed'] + number,
+          deployment,
+          run,
+          self.catalog(row),
+        )
+        for number, (name, run) in enumerate(self.runs(output).items())
+      }
+      main_run = next(iter(resolved.values()))
+      if (first := questions.setdefault(main_run.question, run_id)) != run_id:
         exported.problems[run_id] = [f'Its question repeats the question of {first}: regenerate it.']
         continue
-      request = build_otlp(resolved)
-      spans = trace_spans(request)
-      try:
-        adapter.normalize(resolved.trace_id, spans)
-      except ValueError as err:
-        exported.problems[run_id] = [f'The adapter rejects its trace: {err}']
+      requests = {name: build_otlp(one) for name, one in resolved.items()}
+      spans = {name: trace_spans(request) for name, request in requests.items()}
+      rejected = []
+      for name, one in resolved.items():
+        try:
+          adapter.normalize(one.trace_id, spans[name])
+        except ValueError as err:
+          rejected.append(
+            f'The adapter rejects its {name} trace: {err}' if name else f'The adapter rejects its trace: {err}'
+          )
+      if rejected:
+        exported.problems[run_id] = rejected
         continue
-      write_json(out / 'otlp' / f'{run_id}.json', request)
-      write_json(out / 'traces' / f'{run_id}.json', {'trace_id': resolved.trace_id, 'spans': spans})
-      samples.append(DatasetJsonSample(input_prompt=resolved.question, **self.ground_truth(row, run, resolved)))
+      for name, one in resolved.items():
+        write_json(out / 'otlp' / name / f'{run_id}.json', requests[name])
+        write_json(out / 'traces' / name / f'{run_id}.json', {'trace_id': one.trace_id, 'spans': spans[name]})
+      samples.append(DatasetJsonSample(input_prompt=main_run.question, **self.ground_truth(row, output, main_run)))
+      trace_ids: dict[str, Any] = (
+        {'trace_id': main_run.trace_id}
+        if list(resolved) == ['']
+        else {'trace_ids': {name: one.trace_id for name, one in resolved.items()}}
+      )
       keys.append(
         {
           'run_id': run_id,
-          'trace_id': resolved.trace_id,
-          'question': resolved.question,
+          **trace_ids,
+          'question': main_run.question,
           'plan': row,
-          **resolved.with_ids(self.key(row, run, resolved)),
+          **main_run.with_ids(self.key(row, output, main_run)),
         }
       )
+      if (claims := self.claims(row, output, main_run)) is not None:
+        claim_lists.append({'run_id': run_id, **trace_ids, 'claims': main_run.with_ids(claims)})
       exported.rows.append(row)
     write_json(out / 'dataset.json', DatasetJsonPayload(samples=samples).model_dump(mode='json', exclude_none=True))
-    write_text(out / 'key.jsonl', ''.join(json.dumps(key, ensure_ascii=False) + '\n' for key in keys))
+    write_jsonl(out / 'key.jsonl', keys)
+    if claim_lists:
+      write_jsonl(out / 'claims.jsonl', claim_lists)
+    else:
+      (out / 'claims.jsonl').unlink(missing_ok=True)
     return exported
 
 
@@ -446,7 +506,7 @@ def main(spec: Generation, argv: Sequence[str] | None = None) -> int:
     # A run script whose catalog has not been generated yet.
     parser.error(str(err))
   out = spec.output_dir
-  write_text(out / 'plan.jsonl', ''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows))
+  write_jsonl(out / 'plan.jsonl', rows)
   items = Runner(spec).items(rows)
   unknown = set(args.regenerate) - {item.item_id for item in items}
   if unknown:
@@ -496,8 +556,18 @@ def usage_dict(usage: Usage) -> dict[str, int]:
   }
 
 
+def numbered(notes: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+  """An answer's claim notes, in order, each with an id first: c1, c2 and so on. The key and the claim list number
+  the same notes, so people's labels join the key's by run and claim id."""
+  return [{'id': f'c{number}', **note} for number, note in enumerate(notes, start=1)]
+
+
 def write_json(path: Path, value: Any) -> None:
   write_text(path, json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+
+
+def write_jsonl(path: Path, values: Iterable[Any]) -> None:
+  write_text(path, ''.join(json.dumps(value, ensure_ascii=False) + '\n' for value in values))
 
 
 def write_text(path: Path, text: str) -> None:
