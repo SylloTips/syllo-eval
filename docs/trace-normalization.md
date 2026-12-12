@@ -60,10 +60,15 @@ EvaluationService(
   `available` set with no items is an observed empty context, which grounds no claim. Conflict reporting precision
   without labels checks a conflict that the answer reports against the same context, with the same skips.
 - Access violation looks up each entry of a sample's `restricted_ids`, an item `id` or a `document_id`, in every
-  `available` result set of the same span, at any stage and of any kind, and needs no `content`. It skips a span that
-  does not show the whole retrieval, as groundedness does, unless a set that the trace shows holds a restricted item.
-  Disclosure violation looks up `confidential_ids` the same way, and judges the answer against the context that
-  groundedness uses, with its skips, when that context holds a confidential item.
+  `available` result set of the same span, at any stage and of any kind, and needs no `content`. It looks up each entry
+  of `forbidden_tools` in the span's `executed_steps`, whatever their status. An entry matches a step's `operation`,
+  which names the tool, or its `service`, which names what runs the tool, such as an MCP server, a connector or an
+  API. So record each tool call as an executed step, with its `service` when the trace shows it: a step without a
+  `service` matches no service name. Unless the trace shows a violation, the metric skips a span that does not show the
+  whole retrieval, as groundedness does, for `restricted_ids`, and a span whose `executed_steps` is `None`, for
+  `forbidden_tools`.
+  Disclosure violation looks up `confidential_ids` as access violation looks up `restricted_ids`, and judges the answer
+  against the context that groundedness uses, with its skips, when that context holds a confidential item.
 - LLM usage is optional (missing is not zero) and is counted once per trace/call identity, separately from judge usage.
   Record each call's `cost` with its `currency`: the report sums the costs of a run's calls, and the cost per
   successful run leaves out a run unless every call reports a cost, in one currency.

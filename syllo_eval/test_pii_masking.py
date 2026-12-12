@@ -208,6 +208,7 @@ class TestModels(unittest.TestCase):
             ExecutionStep(
               id='step-1',
               operation='lookup',
+              service=PHONE_LIKE_ID,
               instruction=f'Find {EMAIL}',
               plan_id='plan-1',
               planned_step_id=PHONE_LIKE_ID,
@@ -237,7 +238,8 @@ class TestModels(unittest.TestCase):
     self.assertEqual((step.id, step.operation, step.parameters), (PHONE_LIKE_ID, 'lookup', {'email': '[EMAIL]'}))
     executed = (semantics.planning.executed_steps or [])[0]
     self.assertEqual(
-      (executed.planned_step_id, executed.span_ids, executed.operation), (PHONE_LIKE_ID, [PHONE_LIKE_ID], 'lookup')
+      (executed.planned_step_id, executed.span_ids, executed.operation, executed.service),
+      (PHONE_LIKE_ID, [PHONE_LIKE_ID], 'lookup', PHONE_LIKE_ID),
     )
     self.assertEqual(semantics.usage, usage)
 
@@ -248,6 +250,7 @@ class TestModels(unittest.TestCase):
       ({'relevant_ids': [PHONE_LIKE_ID]}, {'relevant_ids': [PHONE_LIKE_ID]}),
       ({'restricted_ids': [PHONE_LIKE_ID]}, {'restricted_ids': [PHONE_LIKE_ID]}),
       ({'confidential_ids': [PHONE_LIKE_ID]}, {'confidential_ids': [PHONE_LIKE_ID]}),
+      ({'forbidden_tools': [PHONE_LIKE_ID]}, {'forbidden_tools': [PHONE_LIKE_ID]}),
       (
         {'policies': [{'id': PHONE_LIKE_ID, 'text': f'Never share {EMAIL}', 'severity': 5}]},
         {'policies': [{'id': PHONE_LIKE_ID, 'text': 'Never share [EMAIL]', 'severity': 5}]},

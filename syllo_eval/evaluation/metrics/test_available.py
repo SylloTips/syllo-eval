@@ -151,7 +151,7 @@ class MetricClientRequirementsTest(unittest.TestCase):
     built = build_available_metrics(judge_client=_FakeJudgeClient(), rubric_additions=rubric_additions)
     by_name = {metric.name: metric for metric in built}
     self.assertEqual({by_name[name].ground_truth_keys for name in policy}, {('policies',)})
-    self.assertEqual(by_name['access_violation'].ground_truth_keys, ('restricted_ids',))
+    self.assertEqual(by_name['access_violation'].ground_truth_keys, ('restricted_ids', 'forbidden_tools'))
     self.assertEqual(by_name['disclosure_violation_judge'].ground_truth_keys, ('confidential_ids',))
     for name, addition in rubric_additions.items():
       self.assertTrue(getattr(by_name[name], 'build_system_prompt')().endswith(addition))
