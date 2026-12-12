@@ -29,7 +29,7 @@ from syllo_eval.evaluation.metrics.available import (
 from syllo_eval.evaluation.metrics.contracts import EvaluationMetric
 from syllo_eval.evaluation.plan_executor import PlanExecutor
 from syllo_eval.evaluation.run_comparison import MetricDefinition, RunComparison, build_run_comparison
-from syllo_eval.evaluation.trace_adapter import PhoenixTraceAdapter, TraceAdapter
+from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, PhoenixTraceAdapter, TraceAdapter
 from syllo_eval.evaluation.trace_import import (
   ImportedTrace,
   TraceImportError,
@@ -48,6 +48,7 @@ from syllo_eval.execution.sample_executor import SampleExecutor
 from syllo_eval.infrastructure import DatabaseConfig, DatabaseManager
 from syllo_eval.infrastructure.arize import PhoenixClient
 from syllo_eval.infrastructure.exceptions import ConfigurationError, NotFoundError
+from syllo_eval.infrastructure.langfuse import LangfuseClient
 from syllo_eval.infrastructure.llm_judge import build_llm_judge_client
 from syllo_eval.infrastructure.orbitals import OrbitalsClaimExtractorClient
 from syllo_eval.infrastructure.unit_of_work import TransactionalUnitOfWork, UnitOfWork
@@ -387,8 +388,9 @@ class EvaluationService:
     self._callers = _normalize_names(callers_by_agent_name or {}, 'Agent caller')
     self._agent_call_dispatcher = AgentCallDispatcher(self._callers)
     self._trace_adapters = _normalize_names(trace_adapters_by_agent_name or {}, 'Trace adapter')
-    self._import_adapters = {
+    self._import_adapters: dict[str, TraceAdapter] = {
       'phoenix': PhoenixTraceAdapter(),
+      'langfuse': LangfuseTraceAdapter(),
       **_normalize_names(trace_adapters_by_name or {}, 'Import trace adapter'),
     }
     if trace_integration is not None and self._trace_adapters:
@@ -604,7 +606,7 @@ class EvaluationService:
     agent_version_tag: str,
     dataset_id: UUID,
     traces: Sequence[ImportedTrace],
-    trace_adapter_name: str = 'phoenix',
+    trace_adapter_name: str | None = None,
     max_concurrent_samples: int | None = None,
     max_concurrent_tasks: int | None = None,
     sample_compute_timeout: float | None = None,
@@ -612,9 +614,14 @@ class EvaluationService:
     rubric_additions: Mapping[str, str] | None = None,
     metadata: Mapping[str, JsonValue] | None = None,
   ) -> EvaluationHandle:
-    """Evaluate exported traces without calling the agent; only samples with a trace are planned."""
+    """Evaluate exported traces without calling the agent; only samples with a trace are planned.
+
+    Without ``trace_adapter_name``, the adapter of the configured trace source normalizes the traces.
+    """
     resolved_metric_names = self._resolve_metric_names(selected_metric_names)
     resolved_rubric_additions = _resolve_rubric_additions(rubric_additions, resolved_metric_names)
+    if trace_adapter_name is None:
+      trace_adapter_name = self._settings.trace_source.provider
     adapter = self._import_adapters.get(trace_adapter_name.strip().lower())
     if adapter is None:
       raise TraceImportError(
@@ -922,9 +929,15 @@ class EvaluationService:
       if not uses_stored_traces:
         trace_processor = self._trace_integration
         if trace_processor is None:
+          langfuse = self._settings.trace_source.provider == 'langfuse'
           trace_client = self._trace_client
           if trace_client is None:
-            trace_client = PhoenixClient(self._settings.phoenix)
+            trace_client = (
+              LangfuseClient(self._settings.langfuse) if langfuse else PhoenixClient(self._settings.phoenix)
+            )
+          # An agent without an adapter of its own gets the trace source's; the processor defaults to Phoenix's.
+          if trace_adapter is None and langfuse:
+            trace_adapter = LangfuseTraceAdapter()
           trace_processor = TraceProcessor(
             trace_client=trace_client, db_manager=self._db_manager, adapter=trace_adapter, pii_masker=masker
           )

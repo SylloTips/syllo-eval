@@ -359,6 +359,16 @@ class TestEvaluationApi(unittest.TestCase):
     self.assertEqual((call['trace_adapter_name'], call['dataset_id']), ('custom-source', run.dataset_id))
     self.assertEqual([trace.trace_id for trace in cast(Any, call['traces'])], ['trace-1'])
 
+    # Without an adapter the service reads the traces with the one of its configured trace source.
+    default_service = _ServiceStub(started_evaluation=_EvaluationHandleStub(run))
+    with (
+      patch('syllo_eval.API.app._create_evaluation_task', side_effect=self._build_task_factory([])),
+      TestClient(create_app(service=cast(Any, default_service))) as client,
+    ):
+      response = client.post('/evaluations/import', json={**body, 'trace_adapter': None})
+    self.assertEqual(response.status_code, 202)
+    self.assertIsNone(default_service.calls[0]['trace_adapter_name'])
+
     error_service = _ServiceStub(error=TraceImportError('Trace trace-1 request matches 0 dataset samples'))
     with TestClient(create_app(service=cast(Any, error_service))) as client:
       response = client.post('/evaluations/import', json=body)

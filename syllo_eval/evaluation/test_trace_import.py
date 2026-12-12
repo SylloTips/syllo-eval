@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from syllo_eval.evaluation.trace_adapter import PhoenixTraceAdapter
+from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, PhoenixTraceAdapter
 from syllo_eval.evaluation.trace_import import (
   ImportedTrace,
   TraceImportError,
@@ -28,6 +28,26 @@ def phoenix_trace(trace_id: str, question: Any) -> ImportedTrace:
         'end_time': '2026-01-01T00:00:01+00:00',
         'context.span_id': f'{trace_id}-root',
         'attributes.input.value': question,
+      }
+    ],
+  )
+
+
+def langfuse_trace(trace_id: str, question: str) -> ImportedTrace:
+  """A trace as Langfuse's v2 observations API returns it, input and output as text."""
+  return ImportedTrace(
+    trace_id=trace_id,
+    spans=[
+      {
+        'id': f'{trace_id}-root',
+        'traceId': trace_id,
+        'parentObservationId': None,
+        'type': 'AGENT',
+        'name': 'agent',
+        'startTime': '2026-01-01T00:00:00.000Z',
+        'endTime': '2026-01-01T00:00:01.000Z',
+        'input': question,
+        'output': 'An answer.',
       }
     ],
   )
@@ -86,6 +106,11 @@ class TestTraceImport(unittest.TestCase):
     for name, (samples, masker, message) in cases.items():
       with self.subTest(name), self.assertRaisesRegex(TraceImportError, message):
         match_traces_to_samples(results, samples, masker)
+
+  def test_langfuse_exports_bind_by_the_text_input_of_their_root_observation(self) -> None:
+    result = normalize_imported_trace(LangfuseTraceAdapter(), langfuse_trace('t1', 'First question?'))
+
+    self.assertEqual(match_traces_to_samples([result], [self.first, self.second]), {self.first.id: 't1'})
 
   def test_invalid_records_and_files_raise_import_errors(self) -> None:
     broken = ImportedTrace(trace_id='t1', spans=[{'name': 'no span id'}])

@@ -134,3 +134,96 @@ class PhoenixTraceAdapter:
       metadata=metadata,
       semantics=SpanSemantics(usage=usage),
     )
+
+
+class LangfuseTraceAdapter:
+  """Decode the observations of Langfuse's v2 observations API without interpreting agent-specific payloads.
+
+  Spans that an agent instrumented with OpenInference sends to Langfuse get the span types, input, output and
+  `attributes.*` metadata keys that ``PhoenixTraceAdapter`` gives them.
+  """
+
+  # Span types for OpenInference span kinds, or else for Langfuse observation types, that differ from the lowered name.
+  _SPAN_TYPES = {'retriever': 'retrieval', 'generation': 'llm', 'span': 'unknown'}
+
+  def normalize(self, trace_id: str, records: list[dict[str, Any]]) -> TraceProcessingResult:
+    observation_ids = {record['id'] for record in records}
+    spans = [self._span(trace_id, record, observation_ids) for record in records]
+    if not spans:
+      raise ValueError(f'No observations found for trace_id={trace_id}')
+    return TraceProcessingResult(
+      trace=Trace(
+        external_id=trace_id,
+        start_time=min(span.start_time for span in spans),
+        end_time=max(span.end_time for span in spans),
+        source='langfuse',
+        adapter='langfuse:1',
+      ),
+      spans=spans,
+    )
+
+  def _span(self, trace_id: str, record: dict[str, Any], observation_ids: set[Any]) -> Span:
+    observation_id = str(record['id'])
+    metadata = {key: decode_payload(value) for key, value in (record.get('metadata') or {}).items()}
+    parent_id = record.get('parentObservationId') or None
+    # An app root can name a parent from an instrumentation that does not send to Langfuse; the trace starts there.
+    if record.get('isRootObservation') and parent_id not in observation_ids:
+      parent_id = None
+    kind = str(metadata.get('attributes.openinference.span.kind') or record.get('type') or 'unknown').lower()
+    kind = self._SPAN_TYPES.get(kind, kind)
+    if parent_id is None and kind in {'agent', 'chain', 'unknown'}:
+      kind = 'agent_root'
+    # Langfuse records that an observation failed, but not that it succeeded.
+    status: Literal['success', 'error', 'unset'] = 'error' if record.get('level') == 'ERROR' else 'unset'
+    if record.get('statusMessage'):
+      metadata['langfuse.status_message'] = record['statusMessage']
+    end_time = record.get('endTime')
+    if end_time is None:
+      if record.get('type') != 'EVENT':
+        raise ValueError(f'Observation {observation_id} has no end time')
+      # An event is a point in time.
+      end_time = record['startTime']
+    return Span(
+      external_id=observation_id,
+      trace_id=trace_id,
+      parent_span_id=str(parent_id) if parent_id is not None else None,
+      span_type=kind,
+      status=status,
+      name=str(record.get('name') or observation_id),
+      start_time=record['startTime'],
+      end_time=end_time,
+      input_data=_langfuse_payload(record.get('input')),
+      output_data=_langfuse_payload(record.get('output')),
+      metadata=metadata,
+      semantics=SpanSemantics(usage=_langfuse_usage(observation_id, record, metadata) if kind == 'llm' else None),
+    )
+
+
+def _langfuse_payload(value: Any) -> Any:
+  """Langfuse returns input and output as text, which is empty when none was recorded."""
+  return None if value is None or value == '' else decode_payload(value)
+
+
+def _langfuse_usage(call_id: str, record: dict[str, Any], metadata: dict[str, Any]) -> LlmUsage:
+  usage: dict[str, Any] = record.get('usageDetails') or {}
+  # Read the total from the breakdown: `totalCost` is 0, not null, when Langfuse knows no price for the model.
+  cost = (record.get('costDetails') or {}).get('total')
+  return LlmUsage(
+    call_id=call_id,
+    model=record.get('model'),
+    provider=metadata.get('attributes.llm.provider'),
+    # Counted as Langfuse's dashboards count them, so input and output include their cached and reasoning tokens.
+    input_tokens=_usage_sum(usage, 'input'),
+    output_tokens=_usage_sum(usage, 'output'),
+    total_tokens=usage.get('total'),
+    cached_input_tokens=_usage_sum(usage, 'cached', 'cache_read'),
+    reasoning_tokens=_usage_sum(usage, 'reasoning'),
+    cost=cost,
+    currency='USD' if cost is not None else None,
+  )
+
+
+def _usage_sum(usage: dict[str, Any], *names: str) -> int | None:
+  """Sum the usage counts whose key contains one of ``names``; None when none does, since missing is not zero."""
+  counts = [count for key, count in usage.items() if any(name in key.lower() for name in names)]
+  return sum(counts) if counts else None

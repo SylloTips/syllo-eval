@@ -50,7 +50,8 @@ class StartEvaluationRequest(BaseModel):
 
 
 class ImportEvaluationRequest(StartEvaluationRequest):
-  trace_adapter: NonEmptyStr = 'phoenix'
+  # None reads the traces with the adapter of the server's configured trace source.
+  trace_adapter: NonEmptyStr | None = None
   traces: list[ImportedTrace] = Field(min_length=1)
 
 
