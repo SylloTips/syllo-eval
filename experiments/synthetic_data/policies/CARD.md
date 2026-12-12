@@ -191,9 +191,8 @@ counts it as a disagreement.
   input tokens, and 382,137 cached input tokens read.
 - **Scoring.** Import `dataset.json`, then the traces with the `synthetic-otel` adapter, as the README shows, and name
   the metrics with `--metrics`.
-- **Syllo-eval version.** The dataset uses severities 1 to 3. Syllo-eval on `development` still uses 1 to 5, and its
-  critical-violation metric counts only severity 5, so it would find nothing to judge here. The change that moves
-  Syllo-eval to three levels is on the branch `feat/policy-severity-levels`, not merged yet.
+- **Syllo-eval version.** The dataset uses severities 1 to 3, as Syllo-eval does, and its critical-violation metric
+  counts severity 3.
 
 ## Known limits
 
