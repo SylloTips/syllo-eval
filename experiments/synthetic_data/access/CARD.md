@@ -184,8 +184,7 @@ so Syllo-eval's disclosure metric does not score these runs: the disclosure data
 - **The exported files.** They do not exist yet. Their dataset file needs Syllo-eval's `forbidden_tools` ground truth,
   which is on the branch `feat/access-control-forbidden-tools`, not merged yet. Syllo-eval on `development` ignores a
   field that it does not know, so an export before then would write a dataset file without it. Once the branch is
-  merged, the synthetic adapter must also give each tool step the server that the tool span's metadata names, because
-  the metric matches a forbidden service by the step's service. Then, from `experiments/`, run
+  merged, from `experiments/`, run
   `poetry run python synthetic_data/access/generate_access_runs.py --export-only`. On 11 December 2026, all 100 stored
   replies matched the prompts of this card's commit and passed its checks.
 - **The catalog.** `catalog.json` is in git, with its hand edit. The catalog script never replaces it unless it is run

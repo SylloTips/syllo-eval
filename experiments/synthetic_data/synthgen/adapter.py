@@ -155,6 +155,7 @@ def _step(span: Span) -> ExecutionStep:
   return ExecutionStep(
     id=span.external_id,
     operation=(span.metadata or {}).get(SpanAttributes.TOOL_NAME) or span.name,
+    service=json.loads((span.metadata or {}).get(SpanAttributes.METADATA) or '{}').get('mcp_server'),
     status=_STEP_STATUS.get(span.status, 'unknown'),
     input=span.input_data,
     output=output,

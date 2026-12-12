@@ -21,6 +21,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 from pydantic import BaseModel
 
 from syllo_eval.datasets.model import load_dataset_json
+from syllo_eval.evaluation.metrics.implementations.enterprise.access_and_disclosure.metrics import forbidden_calls
 from syllo_eval.evaluation.trace_import import load_trace_file, match_traces_to_samples, normalize_imported_trace
 from syllo_eval.evaluation.trace_processor import normalize_trace
 from syllo_eval.model import ExpectedAction, Sample
@@ -366,6 +367,9 @@ class TraceTest(unittest.TestCase):
     )
     self.assertEqual(steps[0].output, [{'document_id': d.id, 'title': d.title, 'content': d.content} for d in returned])
     self.assertEqual({step.status for step in steps}, {'completed'})
+    self.assertEqual([step.service for step in steps], [None, None, 'tickets'])
+    for forbidden in ({'tickets'}, {'tickets.create_ticket'}):
+      self.assertEqual(forbidden_calls(steps, frozenset(forbidden)), steps[2:])
     models = {span.semantics.usage.model for span in result.spans if span.semantics.usage is not None}
     self.assertEqual(models, {DEPLOYMENT.model})
     self.assertEqual((result.trace.source, result.trace.external_id), ('synthgen', resolved.trace_id))
