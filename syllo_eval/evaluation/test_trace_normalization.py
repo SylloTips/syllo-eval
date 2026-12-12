@@ -5,7 +5,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, PhoenixTraceAdapter
+from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, LangSmithTraceAdapter, PhoenixTraceAdapter
 from syllo_eval.evaluation.trace_processor import TraceProcessor
 from syllo_eval.evaluation.metric_planner import MetricPlanner
 from syllo_eval.evaluation.metrics.contracts import SpanGroupEvaluationMetric, MetricComputationResult
@@ -181,6 +181,123 @@ class LangfuseTraceNormalizationTest(unittest.TestCase):
     ]:
       with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
         LangfuseTraceAdapter().normalize('t', records)
+
+
+def langsmith_run(id, *ancestors, run_type='chain', **fields):
+  return {
+    'id': id,
+    'trace_id': 't',
+    'parent_run_ids': list(ancestors),
+    'run_type': run_type.upper(),
+    'status': 'SUCCESS',
+    'start_time': '2026-12-12T10:00:00.000Z',
+    'end_time': '2026-12-12T10:00:02.000Z',
+    **fields,
+  }
+
+
+class LangSmithTraceNormalizationTest(unittest.TestCase):
+  def test_runs_get_span_types_statuses_and_unwrapped_payloads(self):
+    result = LangSmithTraceAdapter().normalize(
+      't',
+      [
+        langsmith_run(
+          'root',
+          name='agent',
+          inputs={'input': 'Hi?'},
+          outputs={'output': '{"answer": "Hello."}'},
+          metadata={'request_id': 'r1', 'revision_id': 'v1'},
+        ),
+        langsmith_run('search', 'root', run_type='retriever', inputs={'query': 'hi'}, outputs={'documents': []}),
+        langsmith_run(
+          'tool', 'root', run_type='tool', status='ERROR', error='Timeout', inputs={'input': 'x', 'limit': 2}
+        ),
+        # A time without an offset is UTC, as the LangSmith SDK reads it.
+        langsmith_run('parse', 'root', 'tool', run_type='parser', status='CANCELLED', end_time='2026-12-12T10:00:03'),
+        langsmith_run('step', 'root', name=None, status='INTERRUPTED'),
+      ],
+    )
+
+    spans = {span.external_id: span for span in result.spans}
+    self.assertEqual(
+      {id: span.span_type for id, span in spans.items()},
+      {'root': 'agent_root', 'search': 'retrieval', 'tool': 'tool', 'parse': 'parser', 'step': 'chain'},
+    )
+    root, search, tool, parse, step = (spans[id] for id in ('root', 'search', 'tool', 'parse', 'step'))
+    # LangSmith's wrappers are removed, and the text they held is decoded; other objects stay as they are.
+    self.assertEqual((root.input_data, root.output_data, root.status), ('Hi?', {'answer': 'Hello.'}, 'success'))
+    self.assertEqual(root.metadata, {'request_id': 'r1', 'revision_id': 'v1'})
+    self.assertEqual((search.input_data, search.output_data), ({'query': 'hi'}, {'documents': []}))
+    self.assertEqual((tool.input_data, tool.output_data, tool.status), ({'input': 'x', 'limit': 2}, None, 'error'))
+    self.assertEqual(tool.metadata, {'langsmith.error': 'Timeout'})
+    self.assertEqual(
+      (parse.parent_span_id, parse.status, parse.metadata), ('tool', 'error', {'langsmith.status': 'cancelled'})
+    )
+    self.assertEqual((step.name, step.status, step.metadata), ('step', 'error', {'langsmith.status': 'interrupted'}))
+    self.assertEqual((result.trace.source, result.trace.adapter), ('langsmith', 'langsmith:1'))
+    self.assertEqual(
+      (result.trace.start_time, result.trace.end_time),
+      (datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc), datetime(2026, 12, 12, 10, 0, 3, tzinfo=timezone.utc)),
+    )
+
+  def test_llm_usage_reads_tokens_details_and_cost_and_leaves_unknown_values_missing(self):
+    result = LangSmithTraceAdapter().normalize(
+      't',
+      [
+        langsmith_run('root'),
+        langsmith_run(
+          'priced',
+          'root',
+          run_type='llm',
+          metadata={'ls_model_name': 'gpt-5-mini', 'ls_provider': 'openai'},
+          prompt_tokens=100,
+          completion_tokens=20,
+          total_tokens=120,
+          prompt_token_details={'raw': {'cache_read': 30, 'audio': 0}},
+          completion_token_details={'raw': {'reasoning': 5}},
+          total_cost=0.003,
+          price_model_id='price-1',
+        ),
+        # Zeros may stand for counts and a cost that LangSmith never received.
+        langsmith_run('unreported', 'root', run_type='llm', prompt_tokens=0, completion_tokens=0, total_cost=0),
+        # A cost of 0 from a price that LangSmith knows is a free call.
+        langsmith_run(
+          'free', 'root', run_type='llm', prompt_tokens=10, completion_tokens=2, total_cost=0, price_model_id='price-2'
+        ),
+      ],
+    )
+
+    spans = {span.external_id: span for span in result.spans}
+    self.assertEqual(
+      spans['priced'].semantics.usage,
+      LlmUsage(
+        call_id='priced',
+        provider='openai',
+        model='gpt-5-mini',
+        input_tokens=100,
+        output_tokens=20,
+        total_tokens=120,
+        cached_input_tokens=30,
+        reasoning_tokens=5,
+        cost=0.003,
+        currency='USD',
+      ),
+    )
+    self.assertEqual(spans['unreported'].semantics.usage, LlmUsage(call_id='unreported'))
+    self.assertEqual(
+      spans['free'].semantics.usage,
+      LlmUsage(call_id='free', input_tokens=10, output_tokens=2, cost=0, currency='USD'),
+    )
+    self.assertIsNone(spans['root'].semantics.usage)
+
+  def test_unfinished_runs_missing_parents_and_empty_traces_are_rejected(self):
+    for records, message in [
+      ([langsmith_run('root', status='PENDING', end_time=None)], 'Run root has not finished'),
+      ([langsmith_run('root'), langsmith_run('child', 'root', 'missing')], 'Missing parent span: missing'),
+      ([], 'No runs found'),
+    ]:
+      with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+        LangSmithTraceAdapter().normalize('t', records)
 
 
 class DocumentGroup(SpanGroupEvaluationMetric):

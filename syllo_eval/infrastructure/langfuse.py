@@ -8,7 +8,13 @@ from typing import Any
 
 import httpx
 
-from syllo_eval.infrastructure.exceptions import ConfigurationError, DataMappingError, ExternalServiceError
+from syllo_eval.infrastructure.exceptions import ConfigurationError, DataMappingError
+from syllo_eval.infrastructure.http_retry import (
+  backoff_seconds,
+  format_iso_datetime,
+  raise_for_status_with_body,
+  retry_transient,
+)
 from syllo_eval.settings import LangfuseSettings
 
 logger = logging.getLogger(__name__)
@@ -49,7 +55,7 @@ class LangfuseClient:
       if trace_id is not None:
         return trace_id
       if attempt < attempts:
-        backoff_seconds = _backoff_seconds(
+        delay = backoff_seconds(
           attempt,
           self.config.request_id_lookup_initial_backoff_seconds,
           self.config.request_id_lookup_max_backoff_seconds,
@@ -59,9 +65,9 @@ class LangfuseClient:
           request_id,
           attempt,
           attempts,
-          backoff_seconds,
+          delay,
         )
-        await asyncio.sleep(backoff_seconds)
+        await asyncio.sleep(delay)
     logger.warning('Langfuse request_id lookup exhausted attempts request_id=%s attempts=%s', request_id, attempts)
     return None
 
@@ -80,16 +86,16 @@ class LangfuseClient:
       missing = _missing_parents(observations)
       if not missing or attempt == attempts:
         break
-      backoff_seconds = self._trace_fetch_backoff_seconds(attempt)
+      delay = self._trace_fetch_backoff_seconds(attempt)
       logger.info(
         'Langfuse trace is missing parent observations yet trace_id=%s missing=%s attempt=%s/%s backoff_seconds=%s',
         trace_id,
         missing,
         attempt,
         attempts,
-        backoff_seconds,
+        delay,
       )
-      await asyncio.sleep(backoff_seconds)
+      await asyncio.sleep(delay)
     return observations
 
   async def _lookup_trace_id(self, request_id: str) -> str | None:
@@ -104,7 +110,7 @@ class LangfuseClient:
     params = {
       'fields': 'core',
       'isRootObservation': 'true',
-      'fromStartTime': _format_iso_datetime(start_time),
+      'fromStartTime': format_iso_datetime(start_time),
       'filter': json.dumps([request_id_filter]),
       'limit': self._REQUEST_ID_LOOKUP_PAGE_SIZE,
     }
@@ -130,32 +136,21 @@ class LangfuseClient:
       cursor = next_cursor
 
   async def _get(self, params: dict[str, Any], operation: str) -> dict[str, Any]:
-    """Get one page, retrying network errors, rate limits and server errors, which can pass; other errors cannot."""
-    last_error: httpx.HTTPError | None = None
-    attempts = self.config.max_retries
-    for attempt in range(1, attempts + 1):
-      try:
-        return await self._get_once(params)
-      except httpx.HTTPError as err:
-        last_error = err
-        if not _is_transient(err) or attempt == attempts:
-          break
-        backoff_seconds = self._trace_fetch_backoff_seconds(attempt)
-        logger.warning(
-          'Langfuse %s attempt %s/%s failed backoff_seconds=%s: %s', operation, attempt, attempts, backoff_seconds, err
-        )
-        await asyncio.sleep(backoff_seconds)
-    raise ExternalServiceError('langfuse', operation, last_error) from last_error
+    return await retry_transient(
+      lambda: self._get_once(params),
+      service='langfuse',
+      operation=operation,
+      attempts=self.config.max_retries,
+      initial_backoff_seconds=self.config.trace_fetch_initial_backoff_seconds,
+      max_backoff_seconds=self.config.trace_fetch_max_backoff_seconds,
+    )
 
   async def _get_once(self, params: dict[str, Any]) -> dict[str, Any]:
     url = f'{self.config.base_url.rstrip("/")}{self._OBSERVATIONS_PATH}'
     async with httpx.AsyncClient(timeout=self.config.timeout_seconds, auth=self._auth) as client:
       response = await client.get(url, params=params)
-    if response.is_error:
-      # Langfuse explains a refusal in the body, for example that the deployment does not run Langfuse v4.
-      raise httpx.HTTPStatusError(
-        f'HTTP {response.status_code}: {response.text[:500]}', request=response.request, response=response
-      )
+    # Langfuse explains a refusal in the body, for example that the deployment does not run Langfuse v4.
+    raise_for_status_with_body(response)
     try:
       body = response.json()
     except ValueError as err:
@@ -166,15 +161,9 @@ class LangfuseClient:
     return body
 
   def _trace_fetch_backoff_seconds(self, attempt: int) -> float:
-    return _backoff_seconds(
+    return backoff_seconds(
       attempt, self.config.trace_fetch_initial_backoff_seconds, self.config.trace_fetch_max_backoff_seconds
     )
-
-
-def _is_transient(err: httpx.HTTPError) -> bool:
-  if isinstance(err, httpx.HTTPStatusError):
-    return err.response.status_code == 429 or err.response.status_code >= 500
-  return True
 
 
 def _missing_parents(observations: list[dict[str, Any]]) -> list[str]:
@@ -186,11 +175,3 @@ def _missing_parents(observations: list[dict[str, Any]]) -> list[str]:
     if observation.get('parentObservationId') and not observation.get('isRootObservation')
   }
   return sorted(parents - ids)
-
-
-def _backoff_seconds(attempt: int, initial_seconds: float, max_seconds: float) -> float:
-  return min(initial_seconds * (2 ** (attempt - 1)), max_seconds)
-
-
-def _format_iso_datetime(value: datetime) -> str:
-  return value.isoformat(timespec='milliseconds').replace('+00:00', 'Z')

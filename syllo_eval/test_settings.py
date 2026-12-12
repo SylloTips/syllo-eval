@@ -8,6 +8,7 @@ from syllo_eval.settings import (
   DatabaseSettings,
   EvaluationSettings,
   LangfuseSettings,
+  LangSmithSettings,
   LlmJudgeSettings,
   PiiMaskingSettings,
   Settings,
@@ -53,6 +54,19 @@ class SettingsTest(unittest.TestCase):
     self.assertEqual(settings.langfuse.request_id_lookup_max_backoff_seconds, 30.0)
     self.assertEqual(settings.langfuse.request_id_lookup_time_window_seconds, 600.0)
     self.assertEqual(settings.langfuse.request_id_metadata_key, 'request_id')
+    self.assertEqual(settings.langsmith.endpoint, 'https://api.smith.langchain.com')
+    self.assertEqual(settings.langsmith.project, 'default')
+    self.assertIsNone(settings.langsmith.api_key)
+    self.assertIsNone(settings.langsmith.workspace_id)
+    self.assertEqual(settings.langsmith.timeout_seconds, 60.0)
+    self.assertEqual(settings.langsmith.max_retries, 5)
+    self.assertEqual(settings.langsmith.trace_fetch_initial_backoff_seconds, 5.0)
+    self.assertEqual(settings.langsmith.trace_fetch_max_backoff_seconds, 30.0)
+    self.assertEqual(settings.langsmith.request_id_lookup_max_attempts, 10)
+    self.assertEqual(settings.langsmith.request_id_lookup_initial_backoff_seconds, 2.0)
+    self.assertEqual(settings.langsmith.request_id_lookup_max_backoff_seconds, 30.0)
+    self.assertEqual(settings.langsmith.request_id_lookup_time_window_seconds, 600.0)
+    self.assertEqual(settings.langsmith.request_id_metadata_key, 'request_id')
     self.assertEqual(settings.llm_judge.gemini.model, 'gemini-3.1-flash-lite')
     self.assertEqual(settings.llm_judge.gemini.output_attempts, 3)
     self.assertEqual(settings.llm_judge.openai.output_attempts, 3)
@@ -109,6 +123,29 @@ class SettingsTest(unittest.TestCase):
         TraceSourceSettings()
     with patch.dict(os.environ, {'LANGFUSE_SECRET_KEY': '  '}, clear=True):
       self.assertIsNone(LangfuseSettings().secret_key)
+
+  def test_trace_source_selects_langsmith_whose_block_reads_the_langsmith_sdk_variables(self) -> None:
+    secret = 'lsv2-synthetic-secret'
+    environment = {
+      'TRACE_SOURCE_PROVIDER': 'LangSmith',
+      'LANGSMITH_ENDPOINT': 'https://langsmith.example.com/api/v1',
+      'LANGSMITH_API_KEY': secret,
+      'LANGSMITH_PROJECT': 'support-agent',
+      'LANGSMITH_WORKSPACE_ID': 'workspace-1',
+    }
+    with patch.dict(os.environ, environment, clear=True):
+      settings = Settings()
+
+    self.assertEqual(settings.trace_source.provider, 'langsmith')
+    self.assertEqual(settings.langsmith.endpoint, 'https://langsmith.example.com/api/v1')
+    assert settings.langsmith.api_key is not None
+    self.assertEqual(settings.langsmith.api_key.get_secret_value(), secret)
+    self.assertNotIn(secret, repr(settings))
+    self.assertEqual((settings.langsmith.project, settings.langsmith.workspace_id), ('support-agent', 'workspace-1'))
+    # A blank project falls back to the SDK's default project, and a blank key is no key.
+    with patch.dict(os.environ, {'LANGSMITH_PROJECT': ' ', 'LANGSMITH_API_KEY': ''}, clear=True):
+      blank = LangSmithSettings()
+    self.assertEqual((blank.project, blank.api_key), ('default', None))
 
   def test_retrieval_span_types_are_a_json_list_of_names(self) -> None:
     with patch.dict(os.environ, {'EVALUATION_RETRIEVAL_SPAN_TYPES': '[" retrieval "]'}, clear=True):

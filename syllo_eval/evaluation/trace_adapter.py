@@ -1,10 +1,11 @@
 """Trace normalization boundary. Agent adapters return validated, provider-neutral data."""
 
 import json
+from datetime import datetime, timezone
 from graphlib import TopologicalSorter
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, TypeAdapter, model_validator
 
 from syllo_eval.model import Span, Trace
 from syllo_eval.trace_semantics import LlmUsage, SpanSemantics
@@ -227,3 +228,109 @@ def _usage_sum(usage: dict[str, Any], *names: str) -> int | None:
   """Sum the usage counts whose key contains one of ``names``; None when none does, since missing is not zero."""
   counts = [count for key, count in usage.items() if any(name in key.lower() for name in names)]
   return sum(counts) if counts else None
+
+
+class LangSmithTraceAdapter:
+  """Decode the runs of LangSmith's v2 API without interpreting agent-specific payloads."""
+
+  # An interrupted or cancelled run did not complete, so it counts as failed.
+  _STATUSES: dict[str, Literal['success', 'error', 'unset']] = {
+    'SUCCESS': 'success',
+    'ERROR': 'error',
+    'INTERRUPTED': 'error',
+    'CANCELLED': 'error',
+  }
+
+  def normalize(self, trace_id: str, records: list[dict[str, Any]]) -> TraceProcessingResult:
+    spans = [self._span(trace_id, record) for record in records]
+    if not spans:
+      raise ValueError(f'No runs found for trace_id={trace_id}')
+    return TraceProcessingResult(
+      trace=Trace(
+        external_id=trace_id,
+        start_time=min(span.start_time for span in spans),
+        end_time=max(span.end_time for span in spans),
+        source='langsmith',
+        adapter='langsmith:1',
+      ),
+      spans=spans,
+    )
+
+  def _span(self, trace_id: str, record: dict[str, Any]) -> Span:
+    run_id = str(record['id'])
+    # v2 lists a run's ancestors from the trace root down, so the last one is its parent.
+    parent_ids = record.get('parent_run_ids') or []
+    parent_id = str(parent_ids[-1]) if parent_ids else None
+    kind = str(record.get('run_type') or 'unknown').lower()
+    kind = {'retriever': 'retrieval'}.get(kind, kind)
+    if parent_id is None and kind in {'chain', 'unknown'}:
+      kind = 'agent_root'
+    metadata = dict(record.get('metadata') or {})
+    status_name = str(record.get('status') or '').upper()
+    if status_name in {'INTERRUPTED', 'CANCELLED'}:
+      metadata['langsmith.status'] = status_name.lower()
+    if record.get('error'):
+      metadata['langsmith.error'] = record['error']
+    end_time = record.get('end_time')
+    if end_time is None:
+      raise ValueError(f'Run {run_id} has not finished')
+    return Span(
+      external_id=run_id,
+      trace_id=trace_id,
+      parent_span_id=parent_id,
+      span_type=kind,
+      status=self._STATUSES.get(status_name, 'unset'),
+      name=str(record.get('name') or run_id),
+      start_time=_langsmith_time(record['start_time']),
+      end_time=_langsmith_time(end_time),
+      input_data=_langsmith_payload(record.get('inputs'), 'input'),
+      output_data=_langsmith_payload(record.get('outputs'), 'output'),
+      metadata=metadata,
+      semantics=SpanSemantics(usage=_langsmith_usage(run_id, record, metadata) if kind == 'llm' else None),
+    )
+
+
+_DATETIME: TypeAdapter[datetime] = TypeAdapter(datetime)
+
+
+def _langsmith_time(value: Any) -> datetime:
+  """A run time, read as UTC when it has no offset: LangSmith can send its UTC times without one, as its SDK expects."""
+  time = _DATETIME.validate_python(value)
+  return time if time.tzinfo is not None else time.replace(tzinfo=timezone.utc)
+
+
+def _langsmith_payload(value: Any, wrapper_key: str) -> Any:
+  """Unwrap ``{wrapper_key: value}``, the object in which LangSmith stores a payload that is not an object itself.
+
+  Preserve input text for exact prompt matching. Only wrapped outputs are decoded as JSON.
+  """
+  if isinstance(value, dict) and value.keys() == {wrapper_key}:
+    payload = value[wrapper_key]
+    return decode_payload(payload) if wrapper_key == 'output' else payload
+  return value
+
+
+def _langsmith_usage(call_id: str, record: dict[str, Any], metadata: dict[str, Any]) -> LlmUsage:
+  counts = {name: record.get(name) for name in ('prompt_tokens', 'completion_tokens', 'total_tokens')}
+  # A call always reads some input, so counts that are all 0 were not reported, whether LangSmith sends 0 or nothing.
+  if not any(counts.values()):
+    counts = dict.fromkeys(counts)
+  cost = record.get('total_cost')
+  # Without a LangSmith price for the model, a cost of 0 may only mean that none is known, and an unknown cost is not 0.
+  if cost == 0 and not record.get('price_model_id'):
+    cost = None
+  prompt_details = (record.get('prompt_token_details') or {}).get('raw') or {}
+  completion_details = (record.get('completion_token_details') or {}).get('raw') or {}
+  return LlmUsage(
+    call_id=call_id,
+    model=metadata.get('ls_model_name'),
+    provider=metadata.get('ls_provider'),
+    # LangSmith's prompt count includes the tokens read from the cache, as LlmUsage expects.
+    input_tokens=counts['prompt_tokens'],
+    output_tokens=counts['completion_tokens'],
+    total_tokens=counts['total_tokens'],
+    cached_input_tokens=prompt_details.get('cache_read'),
+    reasoning_tokens=completion_details.get('reasoning'),
+    cost=cost,
+    currency='USD' if cost is not None else None,
+  )

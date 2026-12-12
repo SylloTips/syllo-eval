@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, PhoenixTraceAdapter
+from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, LangSmithTraceAdapter, PhoenixTraceAdapter
 from syllo_eval.evaluation.trace_import import (
   ImportedTrace,
   TraceImportError,
@@ -48,6 +48,27 @@ def langfuse_trace(trace_id: str, question: str) -> ImportedTrace:
         'endTime': '2026-01-01T00:00:01.000Z',
         'input': question,
         'output': 'An answer.',
+      }
+    ],
+  )
+
+
+def langsmith_trace(trace_id: str, question: str) -> ImportedTrace:
+  """A trace as LangSmith's v2 API returns it, with the plain input and output wrapped in objects."""
+  return ImportedTrace(
+    trace_id=trace_id,
+    spans=[
+      {
+        'id': f'{trace_id}-root',
+        'trace_id': trace_id,
+        'parent_run_ids': [],
+        'run_type': 'CHAIN',
+        'status': 'SUCCESS',
+        'name': 'agent',
+        'start_time': '2026-01-01T00:00:00.000Z',
+        'end_time': '2026-01-01T00:00:01.000Z',
+        'inputs': {'input': question},
+        'outputs': {'output': 'An answer.'},
       }
     ],
   )
@@ -111,6 +132,13 @@ class TestTraceImport(unittest.TestCase):
     result = normalize_imported_trace(LangfuseTraceAdapter(), langfuse_trace('t1', 'First question?'))
 
     self.assertEqual(match_traces_to_samples([result], [self.first, self.second]), {self.first.id: 't1'})
+
+  def test_langsmith_exports_bind_by_the_unwrapped_text_input_of_their_root_run(self) -> None:
+    for prompt in ('First question?', '42', '"Second question?"'):
+      with self.subTest(prompt=prompt):
+        first = self.first.model_copy(update={'input_prompt': prompt})
+        result = normalize_imported_trace(LangSmithTraceAdapter(), langsmith_trace('t1', prompt))
+        self.assertEqual(match_traces_to_samples([result], [first, self.second]), {first.id: 't1'})
 
   def test_invalid_records_and_files_raise_import_errors(self) -> None:
     broken = ImportedTrace(trace_id='t1', spans=[{'name': 'no span id'}])

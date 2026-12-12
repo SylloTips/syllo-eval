@@ -13,8 +13,8 @@ from syllo_eval.evaluation.metrics.contracts import MetricComputationResult, Spa
 from syllo_eval.evaluation.metric_planner import MetricPlanner
 from syllo_eval.evaluation.metric_registry import MetricRegistry
 from syllo_eval.evaluation.plan_executor import PlanExecutor
-from syllo_eval.evaluation.test_trace_import import langfuse_trace, phoenix_trace
-from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, PhoenixTraceAdapter
+from syllo_eval.evaluation.test_trace_import import langfuse_trace, langsmith_trace, phoenix_trace
+from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, LangSmithTraceAdapter, PhoenixTraceAdapter
 from syllo_eval.evaluation.trace_import import TraceImportError
 from syllo_eval.evaluation.trace_processor import TraceProcessingResult
 from syllo_eval.infrastructure.database import DatabaseManager
@@ -44,6 +44,7 @@ from syllo_eval.service import (
 from syllo_eval.settings import (
   EvaluationSettings,
   LangfuseSettings,
+  LangSmithSettings,
   LlmJudgeSettings,
   OrbitalsSettings,
   PiiMaskingSettings,
@@ -858,25 +859,84 @@ class TestExtensionPoints(unittest.IsolatedAsyncioTestCase):
       trace_client=trace_client, db_manager=db_manager, adapter=None, pii_masker=None
     )
 
-  async def test_langfuse_source_builds_its_client_and_adapter_unless_they_are_supplied(self) -> None:
+  async def test_a_trace_source_builds_its_client_and_adapter_unless_they_are_supplied(self) -> None:
     db_manager = cast(DatabaseManager, object())
-    settings = Settings(
+    langfuse = Settings(
       trace_source=TraceSourceSettings(provider='langfuse'),
       langfuse=LangfuseSettings(public_key='pk-lf-test', secret_key=SecretStr('sk-lf-test')),
     )
+    langsmith = Settings(
+      trace_source=TraceSourceSettings(provider='langsmith'),
+      langsmith=LangSmithSettings(api_key=SecretStr('lsv2-test')),
+    )
+    sources = [
+      (langfuse, 'LangfuseClient', langfuse.langfuse, LangfuseTraceAdapter),
+      (langsmith, 'LangSmithClient', langsmith.langsmith, LangSmithTraceAdapter),
+    ]
     injected_client, own_adapter = MagicMock(), MagicMock()
-    for trace_client, trace_adapter in [(None, None), (injected_client, None), (None, own_adapter)]:
-      with self.subTest(injected_client=trace_client is not None, own_adapter=trace_adapter is not None):
-        service = EvaluationService(
-          settings=settings, db_manager=db_manager, include_builtin_metrics=False, trace_client=trace_client
-        )
-        with (
-          patch('syllo_eval.service.MetricRegistry.sync_with_persistence', new_callable=AsyncMock),
-          patch('syllo_eval.service.TraceProcessor') as trace_processor_factory,
-          patch('syllo_eval.service.LangfuseClient') as langfuse_factory,
-          patch('syllo_eval.service.PhoenixClient') as phoenix_factory,
-          patch('syllo_eval.service.EvaluationOrchestrator'),
+    for settings, client_name, client_settings, adapter_type in sources:
+      for trace_client, trace_adapter in [(None, None), (injected_client, None), (None, own_adapter)]:
+        with self.subTest(
+          provider=settings.trace_source.provider,
+          injected_client=trace_client is not None,
+          own_adapter=trace_adapter is not None,
         ):
+          service = EvaluationService(
+            settings=settings, db_manager=db_manager, include_builtin_metrics=False, trace_client=trace_client
+          )
+          with (
+            patch('syllo_eval.service.MetricRegistry.sync_with_persistence', new_callable=AsyncMock),
+            patch('syllo_eval.service.TraceProcessor') as trace_processor_factory,
+            patch('syllo_eval.service.LangfuseClient') as langfuse_factory,
+            patch('syllo_eval.service.LangSmithClient') as langsmith_factory,
+            patch('syllo_eval.service.PhoenixClient') as phoenix_factory,
+            patch('syllo_eval.service.EvaluationOrchestrator'),
+          ):
+            await service._build_execution_from_plan(
+              agent_id=uuid4(),
+              dataset_id=uuid4(),
+              selected_metric_names=[],
+              planned_sample_ids=[],
+              max_concurrent_samples=None,
+              max_concurrent_tasks=None,
+              sample_trace_timeout=None,
+              sample_compute_timeout=None,
+              trace_adapter=trace_adapter,
+            )
+
+          kwargs = trace_processor_factory.call_args.kwargs
+          factories = {'LangfuseClient': langfuse_factory, 'LangSmithClient': langsmith_factory}
+          source_factory = factories.pop(client_name)
+          for other_factory in [phoenix_factory, *factories.values()]:
+            other_factory.assert_not_called()
+          if trace_client is None:
+            source_factory.assert_called_once_with(client_settings)
+            self.assertIs(kwargs['trace_client'], source_factory.return_value)
+          else:
+            source_factory.assert_not_called()
+            self.assertIs(kwargs['trace_client'], injected_client)
+          if trace_adapter is None:
+            self.assertIsInstance(kwargs['adapter'], adapter_type)
+          else:
+            self.assertIs(kwargs['adapter'], own_adapter)
+
+  async def test_a_trace_source_without_keys_fails_before_a_run_is_created(self) -> None:
+    for trace_source, variable in [
+      (TraceSourceSettings(provider='langfuse'), 'LANGFUSE_PUBLIC_KEY'),
+      (TraceSourceSettings(provider='langsmith'), 'LANGSMITH_API_KEY'),
+    ]:
+      with (
+        self.subTest(provider=trace_source.provider),
+        patch.dict('os.environ', {}, clear=True),
+        patch('syllo_eval.service.MetricRegistry.sync_with_persistence', new_callable=AsyncMock),
+        patch('syllo_eval.service.EvaluationOrchestrator') as orchestrator_factory,
+      ):
+        service = EvaluationService(
+          settings=Settings(trace_source=trace_source),
+          db_manager=cast(DatabaseManager, object()),
+          include_builtin_metrics=False,
+        )
+        with self.assertRaisesRegex(ConfigurationError, variable):
           await service._build_execution_from_plan(
             agent_id=uuid4(),
             dataset_id=uuid4(),
@@ -886,51 +946,14 @@ class TestExtensionPoints(unittest.IsolatedAsyncioTestCase):
             max_concurrent_tasks=None,
             sample_trace_timeout=None,
             sample_compute_timeout=None,
-            trace_adapter=trace_adapter,
           )
-
-        kwargs = trace_processor_factory.call_args.kwargs
-        phoenix_factory.assert_not_called()
-        if trace_client is None:
-          langfuse_factory.assert_called_once_with(settings.langfuse)
-          self.assertIs(kwargs['trace_client'], langfuse_factory.return_value)
-        else:
-          langfuse_factory.assert_not_called()
-          self.assertIs(kwargs['trace_client'], injected_client)
-        if trace_adapter is None:
-          self.assertIsInstance(kwargs['adapter'], LangfuseTraceAdapter)
-        else:
-          self.assertIs(kwargs['adapter'], own_adapter)
-
-  async def test_langfuse_source_without_keys_fails_before_a_run_is_created(self) -> None:
-    service = EvaluationService(
-      settings=Settings(trace_source=TraceSourceSettings(provider='langfuse'), langfuse=LangfuseSettings()),
-      db_manager=cast(DatabaseManager, object()),
-      include_builtin_metrics=False,
-    )
-
-    with (
-      patch.dict('os.environ', {}, clear=True),
-      patch('syllo_eval.service.MetricRegistry.sync_with_persistence', new_callable=AsyncMock),
-      patch('syllo_eval.service.EvaluationOrchestrator') as orchestrator_factory,
-      self.assertRaisesRegex(ConfigurationError, 'LANGFUSE_PUBLIC_KEY'),
-    ):
-      await service._build_execution_from_plan(
-        agent_id=uuid4(),
-        dataset_id=uuid4(),
-        selected_metric_names=[],
-        planned_sample_ids=[],
-        max_concurrent_samples=None,
-        max_concurrent_tasks=None,
-        sample_trace_timeout=None,
-        sample_compute_timeout=None,
-      )
-    orchestrator_factory.assert_not_called()
+        orchestrator_factory.assert_not_called()
 
   async def test_import_without_an_adapter_name_uses_the_configured_trace_source(self) -> None:
     for trace_source, adapter_type, trace in [
       (TraceSourceSettings(provider='phoenix'), PhoenixTraceAdapter, phoenix_trace('trace-1', 'question')),
       (TraceSourceSettings(provider='langfuse'), LangfuseTraceAdapter, langfuse_trace('trace-1', 'question')),
+      (TraceSourceSettings(provider='langsmith'), LangSmithTraceAdapter, langsmith_trace('trace-1', 'question')),
     ]:
       with self.subTest(provider=trace_source.provider):
         service = EvaluationService(

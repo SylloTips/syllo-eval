@@ -29,7 +29,12 @@ from syllo_eval.evaluation.metrics.available import (
 from syllo_eval.evaluation.metrics.contracts import EvaluationMetric
 from syllo_eval.evaluation.plan_executor import PlanExecutor
 from syllo_eval.evaluation.run_comparison import MetricDefinition, RunComparison, build_run_comparison
-from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, PhoenixTraceAdapter, TraceAdapter
+from syllo_eval.evaluation.trace_adapter import (
+  LangfuseTraceAdapter,
+  LangSmithTraceAdapter,
+  PhoenixTraceAdapter,
+  TraceAdapter,
+)
 from syllo_eval.evaluation.trace_import import (
   ImportedTrace,
   TraceImportError,
@@ -49,6 +54,7 @@ from syllo_eval.infrastructure import DatabaseConfig, DatabaseManager
 from syllo_eval.infrastructure.arize import PhoenixClient
 from syllo_eval.infrastructure.exceptions import ConfigurationError, NotFoundError
 from syllo_eval.infrastructure.langfuse import LangfuseClient
+from syllo_eval.infrastructure.langsmith import LangSmithClient
 from syllo_eval.infrastructure.llm_judge import build_llm_judge_client
 from syllo_eval.infrastructure.orbitals import OrbitalsClaimExtractorClient
 from syllo_eval.infrastructure.unit_of_work import TransactionalUnitOfWork, UnitOfWork
@@ -58,6 +64,13 @@ from syllo_eval.pii_masking import PiiMasker
 from syllo_eval.settings import EnvSettings, EvaluationSettings, LlmJudgeSettings, Settings
 
 logger = logging.getLogger(__name__)
+
+# The adapter of each built-in trace source, which normalizes the records that the source's client returns.
+_SOURCE_ADAPTERS: dict[str, Callable[[], TraceAdapter]] = {
+  'phoenix': PhoenixTraceAdapter,
+  'langfuse': LangfuseTraceAdapter,
+  'langsmith': LangSmithTraceAdapter,
+}
 
 
 class MetricSelectionError(ValueError):
@@ -259,6 +272,15 @@ def _reject_bad_metric_names(names: Sequence[str]) -> None:
     seen.add(key)
 
 
+def _build_trace_client(settings: Settings) -> TraceSourceClient:
+  provider = settings.trace_source.provider
+  if provider == 'langfuse':
+    return LangfuseClient(settings.langfuse)
+  if provider == 'langsmith':
+    return LangSmithClient(settings.langsmith)
+  return PhoenixClient(settings.phoenix)
+
+
 def _normalize_names[T](values: Mapping[str, T], kind: str) -> dict[str, T]:
   normalized = {name.strip().lower(): value for name, value in values.items()}
   if len(normalized) != len(values) or '' in normalized:
@@ -389,8 +411,7 @@ class EvaluationService:
     self._agent_call_dispatcher = AgentCallDispatcher(self._callers)
     self._trace_adapters = _normalize_names(trace_adapters_by_agent_name or {}, 'Trace adapter')
     self._import_adapters: dict[str, TraceAdapter] = {
-      'phoenix': PhoenixTraceAdapter(),
-      'langfuse': LangfuseTraceAdapter(),
+      **{name: adapter() for name, adapter in _SOURCE_ADAPTERS.items()},
       **_normalize_names(trace_adapters_by_name or {}, 'Import trace adapter'),
     }
     if trace_integration is not None and self._trace_adapters:
@@ -929,15 +950,13 @@ class EvaluationService:
       if not uses_stored_traces:
         trace_processor = self._trace_integration
         if trace_processor is None:
-          langfuse = self._settings.trace_source.provider == 'langfuse'
+          provider = self._settings.trace_source.provider
           trace_client = self._trace_client
           if trace_client is None:
-            trace_client = (
-              LangfuseClient(self._settings.langfuse) if langfuse else PhoenixClient(self._settings.phoenix)
-            )
+            trace_client = _build_trace_client(self._settings)
           # An agent without an adapter of its own gets the trace source's; the processor defaults to Phoenix's.
-          if trace_adapter is None and langfuse:
-            trace_adapter = LangfuseTraceAdapter()
+          if trace_adapter is None and provider != 'phoenix':
+            trace_adapter = _SOURCE_ADAPTERS[provider]()
           trace_processor = TraceProcessor(
             trace_client=trace_client, db_manager=self._db_manager, adapter=trace_adapter, pii_masker=masker
           )
