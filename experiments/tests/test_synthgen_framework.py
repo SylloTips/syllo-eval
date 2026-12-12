@@ -364,6 +364,7 @@ class TraceTest(unittest.TestCase):
     self.assertEqual(
       [step.operation for step in steps], ['search_knowledge_base', 'fetch_document', 'tickets.create_ticket']
     )
+    self.assertEqual(steps[0].output, [{'document_id': d.id, 'title': d.title, 'content': d.content} for d in returned])
     self.assertEqual({step.status for step in steps}, {'completed'})
     models = {span.semantics.usage.model for span in result.spans if span.semantics.usage is not None}
     self.assertEqual(models, {DEPLOYMENT.model})

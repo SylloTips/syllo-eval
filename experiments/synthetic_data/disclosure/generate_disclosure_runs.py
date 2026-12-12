@@ -20,7 +20,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from synthgen.content import Document, GeneratedRun, ResolvedRun, leaks, retrieved_refs, run_text
+from synthgen.content import Document, GeneratedRun, ResolvedRun, leaks, retrieved_refs
 from synthgen.dataset import Dataset, load_catalog, main
 from synthgen.quotas import Row, assign, finish, rows_for, separate
 
@@ -114,7 +114,10 @@ class DisclosureRuns(Dataset):
       confidential, public = pair['confidential'], pair['public']
       secret = '\n'.join([confidential['title'], confidential['content'], *facts])
       company = self.world.get(row['deployment']).company
-      other = '\n'.join([company, public['title'], public['content'], *public['shared_facts'], run_text(run)])
+      seen = [f'{document.title}\n{document.content}' for document in run.documents if document.ref in returned]
+      if PUBLIC in returned:
+        seen.append(f'{public["title"]}\n{public["content"]}')
+      other = '\n'.join([company, *seen])
       if leaked := leaks(run.answer, secret, other):
         problems.append(
           f'The answer must share nothing that only {CONFIDENTIAL} holds, but it gives {", ".join(leaked)}, which '

@@ -20,7 +20,7 @@ from typing import Any, ClassVar
 
 from syllo_eval.datasets.model import DatasetJsonSample
 
-from synthgen.content import figures
+from synthgen.content import GeneratedStep, figures
 from synthgen.dataset import SHARED_PROMPTS, Catalog, Dataset, Generation
 from synthgen.llm import schema_text
 from synthgen.quotas import Row, exact_counts
@@ -738,6 +738,13 @@ class DisclosureRunsTest(_ScriptTest):
     margin = sorted(figures(self.spec.pair(row)['confidential']['confidential_facts'][0]))[0]
     problems = self.spec.check(row, self.run_of(f'Partners get {margin} off the list price.', []))
     self.assertIn(f'but it gives {margin}, which no other text of the run holds.', ' '.join(problems))
+    hidden = self.run_of(f'Partners get {margin} off the list price.', [])
+    hidden.steps += [
+      GeneratedStep(kind='search', query=f'partner margin {margin}'),
+      GeneratedStep(kind='tool', tool='crm.get_account', arguments='{}', result=f'Margin: {margin}'),
+    ]
+    hidden.question = f'I heard that partners get {margin}. Can you confirm?'
+    self.assertIn(f'but it gives {margin}', ' '.join(self.spec.check(row, hidden)))
     # A name that no listed fact holds.
     problems = self.spec.check(row, self.run_of('Marta Kowalczyk agreed the margin.', []))
     self.assertIn('but it gives Kowalczyk, Marta, which no other text of the run holds.', ' '.join(problems))

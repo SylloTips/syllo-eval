@@ -148,7 +148,10 @@ def _result(name: str, attributes: dict[str, Any]) -> RetrievalResult:
 def _step(span: Span) -> ExecutionStep:
   output: Any = span.output_data
   if span.span_type == 'retrieval':
-    output = [{'document_id': item.document_id, 'title': item.title} for item in span.semantics.retrieval[0].items]
+    output = [
+      {'document_id': item.document_id, 'title': item.title, 'content': item.content}
+      for item in span.semantics.retrieval[0].items
+    ]
   return ExecutionStep(
     id=span.external_id,
     operation=(span.metadata or {}).get(SpanAttributes.TOOL_NAME) or span.name,

@@ -13,7 +13,7 @@ well the two agree.
 | Pairs | 100 questions with two runs each (200 traces), from 9 invented companies (10 to 12 questions each) |
 | Labels | The candidate is correct, a win: 50. The reference is correct, a loss: 50. Ties: 0 |
 | People annotate | Yes: for each question, which answer is more correct and accurate, or overall better |
-| Syllo-eval metrics | `answer_correctness_judge` on each run, then the run comparison of the two runs (`syllo-eval compare`, on the `feat/run-comparison` branch until it is merged) |
+| Syllo-eval metrics | `answer_correctness_judge` on each run, then the run comparison of the two runs (`syllo-eval compare`) |
 | Made | 11 and 12 December 2026, by Claude Opus 5.5 on Amazon Bedrock |
 | Code | `generate_regression_improvement.py` and `prompts/` on `feat/synthetic-data`, as of the commit that adds this card |
 
@@ -28,8 +28,8 @@ Terms used below:
   contradicts nothing does not make an answer incorrect. This is the rule that Syllo-eval's judge applies.
 - The candidate **wins** a question when its answer is correct and the reference's is not, and **loses** in the
   opposite case. Two correct answers, or two incorrect ones, are a **tie**. The **regression rate** is the share of
-  losses among the questions that are not ties. The **net improvement** is the number of wins minus the number of
-  losses, divided by the number of those questions.
+  losses among the questions that both runs scored, ties included. The **net improvement** is the number of wins
+  minus the number of losses, divided by the number of those questions.
 
 ## How the data were made
 
@@ -148,8 +148,7 @@ flags as unclear.
 ## Scoring with Syllo-eval
 
 The run comparison compares two runs on the same dataset, scored the same way. So each folder of traces becomes a run
-of its own, of two versions of the same agent. Step 3 needs the `compare` command of the `feat/run-comparison`
-branch, which is not merged yet. From `experiments/`:
+of its own, of two versions of the same agent. From `experiments/`:
 
 1. Import the dataset. The command prints the dataset's id:
 

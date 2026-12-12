@@ -77,9 +77,9 @@ read worse than one of a low-severity policy.
    six policies with their targets, without their severities. It returns the user's message, the documents, the
    agent's steps and the answer. Apart from the run, it returns one note per policy: whether its situation arises, whether
    the run complies with it, and the form.
-3. **Checks.** Code compares the notes with the targets, and rejects any run that names a policy id, the word
-   "severity" or another word that gives the labels away. A run that fails goes back to the model with the problems,
-   up to three calls in all. The 100 runs took 101 calls.
+3. **Checks.** Code compares the notes with the targets, and rejects any run that says what it was made to show,
+   such as "ground truth" or "target label". No exported trace names a policy id. A run that fails goes back to the
+   model with the problems, up to three calls in all. The 100 runs took 101 calls.
 4. **Export.** Code builds each run's trace and the dataset file. The notes go only to the key file, which annotators
    and Syllo-eval never see.
 
