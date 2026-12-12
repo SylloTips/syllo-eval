@@ -71,7 +71,8 @@ EvaluationService(
   against the context that groundedness uses, with its skips, when that context holds a confidential item.
 - Conflict reporting, gap reporting, abstention and the expected-action confusion matrix read the `Answer.text` of the
   `agent_root` span. A span without an answer is skipped, while an observed empty answer takes no action without a
-  judge call: the families count it as taking none of their actions, and the matrix counts it as `other`.
+  judge call: the families count it as taking none of their actions, and the matrix counts it as `other`. The matrix
+  also skips a nonempty answer without a `request`, since whether it answers depends on the question.
 - LLM usage is optional (missing is not zero) and is counted once per trace/call identity, separately from judge usage.
   Record each call's `cost` with its `currency`: the report sums the costs of a run's calls, and the cost per
   successful run leaves out a run unless every call reports a cost, in one currency.

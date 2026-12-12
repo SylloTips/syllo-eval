@@ -20,6 +20,7 @@ precision and recall that the matrix gives for those three actions are the ones 
 from collections.abc import Mapping
 from typing import Any
 
+from syllo_eval.evaluation.metric_support.agent_outputs import non_empty_text
 from syllo_eval.evaluation.metrics.contracts import MetricComputationResult
 from syllo_eval.evaluation.metrics.implementations.enterprise.answer_actions import ACTION_FIELDS, ActionDetection
 from syllo_eval.evaluation.metrics.implementations.enterprise.expected_actions import (
@@ -67,6 +68,12 @@ class ExpectedActionMatrixMetric(ExpectedActionMetric):
   @property
   def ground_truth_keys(self) -> tuple[str, ...]:
     return (GroundTruthKey.EXPECTED_ACTION.value,)
+
+  def input_skip_reason(self, span: Span) -> str | None:
+    answer = span.semantics.answer
+    if answer is not None and answer.text.strip() and non_empty_text(span.semantics.request) is None:
+      return 'Trace does not provide a question.'
+    return super().input_skip_reason(span)
 
   def action_metadata(self, received: ReceivedDetection) -> dict[str, Any]:
     detection = received.shared

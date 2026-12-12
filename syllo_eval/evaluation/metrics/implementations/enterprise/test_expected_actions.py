@@ -702,6 +702,23 @@ class ActionAccuracyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.raw_output)
     self.assertEqual(judge.requests, [])
 
+  async def test_a_nonempty_answer_without_a_question_is_skipped_without_a_call(self) -> None:
+    judge = _Judge(_actions())
+    for metric_class in (ActionAccuracyJudgeMetric, AnswerCoverageJudgeMetric):
+      for request in (None, ' '):
+        with self.subTest(metric=metric_class.metric_name, request=request):
+          target = _target()
+          target.semantics.request = request
+
+          result = await metric_class(judge_client=judge).compute(target, _label('answer'))
+
+          self.assertEqual((result.status, result.error_message), (SKIPPED, 'Trace does not provide a question.'))
+    empty = _target(' ')
+    empty.semantics.request = None
+    result = await ActionAccuracyJudgeMetric(judge_client=judge).compute(empty, _label('answer'))
+    self.assertEqual((result.status, result.score), (COMPLETED, 0.0))
+    self.assertEqual(judge.requests, [])
+
   async def test_each_result_has_its_own_metadata(self) -> None:
     judge = _Judge(_actions(gap=True))
     metrics = [ActionAccuracyJudgeMetric(judge_client=judge), AnswerCoverageJudgeMetric(judge_client=judge)]

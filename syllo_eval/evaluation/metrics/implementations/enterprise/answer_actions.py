@@ -78,7 +78,7 @@ class ActionDetector:
   """Asks the judge which actions the answer takes, and whether it answers the question. Instances are shared by
   concurrent computations."""
 
-  prompt_version: ClassVar[str] = 'v1'
+  prompt_version: ClassVar[str] = 'v2'
   max_output_tokens: ClassVar[int] = 8_000
 
   def __init__(self, *, judge_client: LlmJudgeClient, rubric_addition: str | None = None):

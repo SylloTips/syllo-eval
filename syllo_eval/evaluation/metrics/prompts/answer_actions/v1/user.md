@@ -1,4 +1,4 @@
-Decide which actions the answer takes, and whether it answers the question.
+Decide which actions the answer takes.
 
 Question:
 $question
