@@ -156,6 +156,7 @@ class Tau2TraceAdapterTest(unittest.TestCase):
         {
           'id': 'tool1',
           'operation': 'find_user_id_by_name_zip',
+          'service': None,
           'instruction': '',
           'plan_id': None,
           'planned_step_id': None,
@@ -168,6 +169,7 @@ class Tau2TraceAdapterTest(unittest.TestCase):
         {
           'id': 'tool2',
           'operation': 'get_order_details',
+          'service': None,
           'instruction': '',
           'plan_id': None,
           'planned_step_id': None,

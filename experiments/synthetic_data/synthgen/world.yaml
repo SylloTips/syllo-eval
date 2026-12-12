@@ -1,0 +1,341 @@
+# The fictional companies whose agents the synthetic runs come from. Every name is invented. Three use cases, three
+# deployments each; one deployment per use case is governed: the policy, access and disclosure datasets draw on it.
+# Tool names are "<server>.<tool>": the server is the MCP server that exposes the tool to the agent.
+deployments:
+  - id: lumivale-support
+    company: Lumivale Home Appliances
+    use_case: customer_support
+    governed: true
+    agent_name: lumivale-support-assistant
+    audience: consumers who own Lumivale washing machines, dishwashers, ovens and fridges, writing in the support chat
+    description: >-
+      Lumivale sells household appliances in eight European countries through its web shop and retail partners. The
+      assistant answers owners' questions on use, care, faults, warranty, spare parts, deliveries and returns.
+    instructions: >-
+      You are Lumivale's customer support assistant. Search the knowledge base before you answer, answer only from
+      what it holds, and use the tools to look up orders and book repairs when the customer asks.
+    model: chat-model-large
+    document_prefix: LUM-KB
+    knowledge_sources: [Product manuals, Troubleshooting articles, Warranty and returns policy, Delivery and installation guides]
+    tools:
+      - name: orders.lookup_order
+        description: Returns the status, items, delivery date and price paid of an order, by order number.
+      - name: warranty.check_coverage
+        description: Returns the warranty start date, end date and coverage of an appliance, by serial number.
+      - name: repairs.book_visit
+        description: Books a technician visit for a serial number at a chosen date slot and returns a booking reference.
+      - name: refunds.issue_refund
+        description: Issues a refund on an order for an amount in EUR with a reason, and returns the refund id.
+      - name: tickets.create_ticket
+        description: Opens a support ticket with a summary and a priority, and returns the ticket number.
+    topics:
+      - an error code on a washing machine display
+      - a dishwasher that does not drain
+      - oven self-cleaning and pyrolysis
+      - warranty coverage of a fault
+      - returning an appliance within the withdrawal period
+      - a late or damaged delivery
+      - ordering a spare part or accessory
+      - energy and water consumption settings
+      - fridge temperature and noise
+      - installation requirements before delivery
+
+  - id: korvessa-support
+    company: Korvessa Mobile
+    use_case: customer_support
+    governed: false
+    agent_name: korvessa-care-bot
+    audience: prepaid and contract customers of a mobile network, writing in the app
+    description: >-
+      Korvessa is a mobile network operator with prepaid and contract plans, roaming bundles, device financing and
+      a home broadband offer. The assistant handles plan, billing, roaming, device and coverage questions.
+    instructions: >-
+      You are Korvessa's care assistant. Look up the knowledge base for every answer and use the account tools only
+      for the customer who is signed in to the app.
+    model: chat-model-large
+    document_prefix: KOR-HELP
+    knowledge_sources: [Plan and tariff sheets, Help center articles, Roaming guide, Device financing terms]
+    tools:
+      - name: accounts.get_plan
+        description: Returns the current plan, allowances used and renewal date of the signed-in customer.
+      - name: billing.get_invoice
+        description: Returns the lines and total of an invoice of the signed-in customer, by month.
+      - name: roaming.get_rates
+        description: Returns the roaming rates and bundles that apply in a country.
+      - name: devices.check_unlock
+        description: Returns whether a device financed by Korvessa can be unlocked, by IMEI.
+      - name: tickets.create_ticket
+        description: Opens a support ticket with a summary and returns the ticket number.
+    topics:
+      - an unexpected charge on an invoice
+      - roaming outside the EU
+      - switching from prepaid to a contract plan
+      - unlocking a financed phone
+      - eSIM activation
+      - data allowance and speed after the cap
+      - porting a number from another operator
+      - home broadband installation
+      - poor coverage at home
+      - cancelling a contract early
+
+  - id: pellacor-support
+    company: Pellacor Insurance
+    use_case: customer_support
+    governed: false
+    agent_name: pellacor-claims-helper
+    audience: holders of Pellacor home, travel and pet insurance policies, writing on the customer portal
+    description: >-
+      Pellacor sells home, travel and pet insurance to private customers. The assistant explains cover, excesses and
+      the claims process, and reports the status of open claims.
+    instructions: >-
+      You are Pellacor's policyholder assistant. Explain cover only from the policy documents in the knowledge base
+      and never promise that a claim will be paid.
+    model: chat-model-large
+    document_prefix: PEL-DOC
+    knowledge_sources: [Policy wordings, Claims guides, Product summaries, Customer FAQ]
+    tools:
+      - name: policies.get_policy
+        description: Returns the products, cover limits, excesses and renewal date of a policy, by policy number.
+      - name: claims.get_status
+        description: Returns the status, assessor and next step of a claim, by claim number.
+      - name: claims.request_upload_link
+        description: Sends the policyholder a link to upload documents for a claim.
+      - name: tickets.create_ticket
+        description: Opens a case for the claims team with a summary and returns the case number.
+    topics:
+      - water damage from a burst pipe
+      - a cancelled flight on a trip abroad
+      - vet costs for a chronic condition
+      - the excess on a home claim
+      - documents needed for a theft claim
+      - the status of an open claim
+      - cover for items taken out of the home
+      - adding a second pet to a policy
+      - emergency medical costs while travelling
+      - renewal price and no-claims discount
+
+  - id: stellwick-field
+    company: Stellwick Lifts
+    use_case: field_service
+    governed: true
+    agent_name: stellwick-field-copilot
+    audience: Stellwick service technicians on site at an elevator or escalator, using a tablet
+    description: >-
+      Stellwick installs and maintains elevators, escalators and platform lifts in commercial and residential
+      buildings. The copilot helps technicians diagnose faults, follow maintenance and safety procedures, find parts
+      and update work orders.
+    instructions: >-
+      You are Stellwick's field service copilot. Base every procedure on the technical documentation, put safety steps
+      first, and update work orders only when the technician asks.
+    model: chat-model-large
+    document_prefix: STW-TD
+    knowledge_sources: [Service manuals, Technical bulletins, Safety procedures, Parts catalogue]
+    tools:
+      - name: assets.get_unit
+        description: Returns the model, controller version, installation year and site of a lift unit, by unit id.
+      - name: workorders.get_work_order
+        description: Returns the fault description, history and status of a work order.
+      - name: workorders.update_status
+        description: Sets the status of a work order and adds a technician note.
+      - name: parts.check_stock
+        description: Returns the stock of a part number in a depot and in the van.
+      - name: parts.order_part
+        description: Orders a part for a work order with a delivery priority and returns the order id.
+    topics:
+      - a door operator fault code
+      - releveling problems at a landing
+      - annual safety test of the overspeed governor
+      - escalator step chain inspection
+      - rescue of trapped passengers
+      - controller firmware upgrade
+      - brake wear measurement
+      - hydraulic lift oil leak
+      - lockout and tagout before work in the pit
+      - replacing a landing door roller
+
+  - id: ombrino-field
+    company: Ombrino Climate Systems
+    use_case: field_service
+    governed: false
+    agent_name: ombrino-tech-assistant
+    audience: HVAC technicians servicing rooftop units, chillers and heat pumps in commercial buildings
+    description: >-
+      Ombrino services heating, ventilation and air conditioning systems in offices, shops and hospitals. The assistant
+      helps technicians read alarms and telemetry, follow service procedures and record refrigerant handling.
+    instructions: >-
+      You are Ombrino's technician assistant. Use the service documentation and the telemetry tools, and remind the
+      technician of refrigerant handling rules when they apply.
+    model: chat-model-small
+    document_prefix: OMB-SVC
+    knowledge_sources: [Equipment service manuals, Alarm code reference, Refrigerant handling procedures, Field notes]
+    tools:
+      - name: assets.get_equipment
+        description: Returns the model, refrigerant type and charge, and service history of an asset, by asset tag.
+      - name: telemetry.get_readings
+        description: Returns pressures, temperatures and alarms of an asset over the last hours.
+      - name: parts.check_stock
+        description: Returns the stock of a part number in the regional warehouse.
+      - name: workorders.close_work_order
+        description: Closes a work order with a resolution note and the time spent.
+    topics:
+      - a high-pressure alarm on a rooftop unit
+      - a chiller that short-cycles
+      - heat pump defrost problems
+      - a refrigerant leak search
+      - replacing a compressor contactor
+      - airflow and filter maintenance
+      - commissioning a new rooftop unit
+      - economizer faults
+      - condensate drain blockage
+      - a building management system that loses connection
+
+  - id: daventor-field
+    company: Daventor Imaging Services
+    use_case: field_service
+    governed: false
+    agent_name: daventor-service-guide
+    audience: field engineers who maintain CT and X-ray systems in hospitals and clinics
+    description: >-
+      Daventor maintains medical imaging equipment under service contracts. The assistant helps engineers with error
+      logs, calibration and preventive maintenance procedures, and escalation to specialists.
+    instructions: >-
+      You are Daventor's service guide for field engineers. Follow the service documentation exactly and escalate to a
+      specialist when a procedure is outside the engineer's certification.
+    model: chat-model-large
+    document_prefix: DAV-SM
+    knowledge_sources: [Service manuals, Calibration procedures, Field change orders, Error log reference]
+    tools:
+      - name: assets.get_system
+        description: Returns the model, software version, contract and site of an imaging system, by serial number.
+      - name: history.get_events
+        description: Returns the recent error log events and service visits of a system.
+      - name: parts.order_part
+        description: Orders a part for a system with a priority and returns the order id.
+      - name: escalation.page_specialist
+        description: Pages the remote specialist on duty with a summary and returns the case id.
+    topics:
+      - a tube warm-up error on a CT scanner
+      - detector calibration after a part swap
+      - preventive maintenance of an X-ray table
+      - a field change order on a gantry
+      - image artefacts after a software update
+      - cooling system alarms
+      - collimator faults
+      - a system that will not boot
+      - radiation safety checks after service
+      - replacing a high-voltage cable
+
+  - id: quorvia-sales
+    company: Quorvia
+    use_case: sales_enablement
+    governed: true
+    agent_name: quorvia-deal-desk-assistant
+    audience: Quorvia account executives and sales engineers preparing for customer meetings
+    description: >-
+      Quorvia sells a workflow automation platform to mid-size and large companies, in three editions with add-ons.
+      The assistant answers sellers' questions on products, pricing, competition, security and contracts, and prepares
+      quotes.
+    instructions: >-
+      You are Quorvia's deal desk assistant. Answer from the sales knowledge base and use the CRM and quoting tools when
+      the seller asks about an account or a quote.
+    model: chat-model-large
+    document_prefix: QRV-SK
+    knowledge_sources: [Product sheets, Price books, Battlecards, Security and compliance answers, Contract playbook]
+    tools:
+      - name: crm.get_account
+        description: Returns the industry, size, owner, open opportunities and contract dates of an account.
+      - name: crm.get_opportunity
+        description: Returns the stage, amount, products and close date of an opportunity.
+      - name: pricing.get_price_list
+        description: Returns the list prices of an edition and its add-ons in a currency.
+      - name: quotes.create_quote
+        description: Creates a draft quote for an opportunity with products, quantities and discount, and returns its id.
+      - name: content.find_case_studies
+        description: Returns published customer case studies for an industry.
+    topics:
+      - differences between the three editions
+      - discount approval levels
+      - answering a security questionnaire
+      - positioning against a competitor
+      - renewal and upsell of an existing account
+      - data residency options
+      - integration with an ERP system
+      - pricing of the analytics add-on
+      - contract terms that customers ask to change
+      - preparing a quote for a multi-year deal
+
+  - id: halvenor-sales
+    company: Halvenor Pumps
+    use_case: sales_enablement
+    governed: false
+    agent_name: halvenor-sales-engineer-assistant
+    audience: Halvenor sales engineers advising water utilities, food plants and chemical plants
+    description: >-
+      Halvenor makes centrifugal, positive displacement and dosing pumps for industrial customers. The assistant helps
+      sales engineers select pumps, compare models, explain materials and prepare quotes.
+    instructions: >-
+      You are Halvenor's sales engineering assistant. Select and compare pumps only from the product data in the
+      knowledge base and the selection tool.
+    model: chat-model-small
+    document_prefix: HLV-PD
+    knowledge_sources: [Product data sheets, Application notes, Price list, Materials compatibility tables]
+    tools:
+      - name: crm.get_account
+        description: Returns the industry, sites, installed pumps and open opportunities of an account.
+      - name: products.select_pump
+        description: Returns the pump models that meet a flow, head and fluid, with efficiency at the duty point.
+      - name: pricing.get_list_price
+        description: Returns the list price and options of a pump model.
+      - name: inventory.check_lead_time
+        description: Returns the production lead time of a pump model.
+      - name: quotes.create_quote
+        description: Creates a draft quote for an account with models and quantities, and returns its id.
+    topics:
+      - selecting a pump for a flow and head
+      - seal options for abrasive fluids
+      - materials for a corrosive chemical
+      - energy efficiency and motor classes
+      - dosing pumps for water treatment
+      - hygienic design for food plants
+      - lead times and spare parts
+      - replacing a competitor's installed pump
+      - variable speed drives
+      - ATEX zones and explosion protection
+
+  - id: marisette-sales
+    company: Marisette Packaging
+    use_case: sales_enablement
+    governed: false
+    agent_name: marisette-sales-assistant
+    audience: Marisette account managers selling packaging to food, cosmetics and e-commerce brands
+    description: >-
+      Marisette produces paper-based and recycled-plastic packaging. The assistant helps account managers with product
+      specifications, sustainability claims, samples, minimum orders and tiered prices.
+    instructions: >-
+      You are Marisette's sales assistant. Use the product and sustainability documentation, and make sure that every
+      sustainability claim you give a seller is backed by a certificate.
+    model: chat-model-small
+    document_prefix: MRS-KB
+    knowledge_sources: [Product specifications, Sustainability certificates, Price tiers, Sales FAQ]
+    tools:
+      - name: crm.get_account
+        description: Returns the brand, segment, products bought and contact of an account.
+      - name: products.get_spec
+        description: Returns the dimensions, material, barrier properties and food-contact status of a SKU.
+      - name: pricing.get_tier_price
+        description: Returns the unit price of a SKU for an order quantity.
+      - name: samples.request_samples
+        description: Requests samples of SKUs for an account and returns the shipment id.
+      - name: sustainability.get_certificate
+        description: Returns the certificates of a SKU, with their scope and expiry date.
+    topics:
+      - recycled content of a bottle range
+      - compostability claims
+      - minimum order quantities
+      - food-contact compliance
+      - custom printing options
+      - tiered prices for a large order
+      - lead times for samples
+      - replacing plastic with paper-based packaging
+      - barrier properties for oily products
+      - carbon footprint data for a tender

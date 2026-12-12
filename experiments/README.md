@@ -88,6 +88,7 @@ expected output of each step.
 | `analysis/` | the results tables, computed from the stored judge runs (see Analysis) |
 | `tests/` | tests on synthetic data; `ImportBenchmarkTest` and `QdrantServerTest` also write to the configured database and Qdrant (see Verification) |
 | `rq3/multi-gold/` | the frozen RQ3 multi-gold lists and their verdicts, the inputs of `multi-gold` (see its README) |
+| `synthetic_data/` | the synthetic agent runs of the alignment study: the `synthgen` framework, and one folder per dataset with its scripts, prompts and generated data (see its README) |
 | `outputs/` | gitignored: manifest, raw trace exports, τ²-bench simulations and rewards, computations, annotation packets, stored CP, OpenEvals and promptfoo relevance verdicts, promptfoo's files |
 | `data/` | gitignored: benchmark downloads and search indexes |
 

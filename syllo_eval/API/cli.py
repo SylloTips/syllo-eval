@@ -25,15 +25,21 @@ from syllo_eval.datasets import (
   DatasetService,
   load_dataset_json,
 )
+from syllo_eval.evaluation.evaluation_report import EvaluationReportNotAvailableError
+from syllo_eval.evaluation.run_comparison import ComparisonNotAllowedError, RunComparison
 from syllo_eval.evaluation.trace_import import load_trace_file
+from syllo_eval.infrastructure.exceptions import NotFoundError
 from syllo_eval.logging_utils import LoggingSettings, configure_logging
 from syllo_eval.model import EvaluationRun, EvaluationStatus
+from syllo_eval.pii_masking import PiiMasker
 from syllo_eval.settings import Settings, load_settings_env
 
 logger = logging.getLogger(__name__)
 
 EXIT_RUN_FAILED = 4
 EXIT_UNEXPECTED_STATUS = 5
+EXIT_COMPARISON_FAILED = 6
+_COMPARISON_ERRORS = (ComparisonNotAllowedError, NotFoundError, EvaluationReportNotAvailableError)
 
 
 def _exit_code_for_status(status: EvaluationStatus) -> int:
@@ -100,6 +106,42 @@ def _add_metadata_argument(parser: argparse.ArgumentParser) -> None:
   )
 
 
+def _add_mask_pii_argument(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+    '--mask-pii',
+    action='store_true',
+    help='Mask personal data, such as emails, phone numbers and IBANs, before storing it or sending it to a model. '
+    'Same as PII_MASKING_ENABLED=true; without the flag, the configured setting applies.',
+  )
+
+
+def _settings(mask_pii: bool) -> Settings:
+  """Settings from the environment; `--mask-pii` turns masking on and never turns it off."""
+  settings = Settings()
+  if not mask_pii:
+    return settings
+  return settings.model_copy(update={'pii_masking': settings.pii_masking.model_copy(update={'enabled': True})})
+
+
+def _add_compare_to_arguments(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+    '--compare-to',
+    type=_parse_uuid,
+    default=None,
+    help='Reference run UUID: after the run finishes, compare it with this run. Needs --comparison-path.',
+  )
+  parser.add_argument(
+    '--comparison-path', type=Path, default=None, help='Write the JSON comparison to this path. Needs --compare-to.'
+  )
+
+
+def _check_comparison_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+  if (args.compare_to is None) != (args.comparison_path is None):
+    parser.error('--compare-to and --comparison-path go together')
+  if args.comparison_path and args.report_path and args.comparison_path.resolve() == Path(args.report_path).resolve():
+    parser.error('--comparison-path must differ from --report-path')
+
+
 def build_main_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(prog=prog, description='Evaluate agents from the traces they leave.')
   parser.add_argument(
@@ -111,7 +153,7 @@ def build_main_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
   )
   parser.add_argument(
     'command',
-    choices=['run', 'import', 'repeat', 'consistency', 'report', 'dataset'],
+    choices=['run', 'import', 'repeat', 'consistency', 'report', 'compare', 'dataset'],
     help='Command to run; see <command> --help.',
   )
   parser.add_argument('args', nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
@@ -179,8 +221,10 @@ def build_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
     default=None,
     help='If set, write the JSON evaluation report to this path after the run finishes.',
   )
+  _add_compare_to_arguments(parser)
   _add_rubric_additions_argument(parser)
   _add_metadata_argument(parser)
+  _add_mask_pii_argument(parser)
   return parser
 
 
@@ -200,7 +244,9 @@ async def _run(
   report_path: Path | None,
   rubric_additions: dict[str, str] | None,
   metadata: dict[str, JsonValue] | None = None,
-) -> EvaluationRun:
+  compare_to: UUID | None = None,
+  comparison_path: Path | None = None,
+) -> tuple[EvaluationRun, bool]:
   try:
     await service.initialize()
     run = await service.run_evaluation(
@@ -215,9 +261,32 @@ async def _run(
       metadata=metadata,
     )
     await _write_report(service, run.id, report_path)
-    return run
+    return run, await _write_comparison(service, compare_to, run.id, comparison_path)
   finally:
     await service.close()
+
+
+async def _write_comparison(
+  service: EvaluationService, reference_run_id: UUID | None, candidate_run_id: UUID, path: Path | None
+) -> bool:
+  if reference_run_id is None or path is None:
+    return True
+  try:
+    _save_comparison(
+      await service.compare_evaluations(reference_run_id=reference_run_id, candidate_run_id=candidate_run_id), path
+    )
+    return True
+  except _COMPARISON_ERRORS as err:
+    logger.error('Comparison with run %s failed: %s', reference_run_id, err)
+  except Exception:
+    logger.exception('Comparison with run %s failed', reference_run_id)
+  return False
+
+
+def _save_comparison(comparison: RunComparison, path: Path) -> None:
+  path.parent.mkdir(parents=True, exist_ok=True)
+  path.write_text(comparison.model_dump_json(indent=2))
+  logger.info('Run comparison written to %s', path)
 
 
 async def _write_report(service: EvaluationService, run_id: UUID, report_path: Path | None) -> None:
@@ -229,7 +298,7 @@ async def _write_report(service: EvaluationService, run_id: UUID, report_path: P
   logger.info('Evaluation report written to %s', report_path)
 
 
-async def _import(service: EvaluationService, args: argparse.Namespace) -> EvaluationRun:
+async def _import(service: EvaluationService, args: argparse.Namespace) -> tuple[EvaluationRun, bool]:
   try:
     await service.initialize()
     started = await service.import_evaluation(
@@ -246,7 +315,7 @@ async def _import(service: EvaluationService, args: argparse.Namespace) -> Evalu
     )
     run = await started.execute()
     await _write_report(service, run.id, args.report_path)
-    return run
+    return run, await _write_comparison(service, args.compare_to, run.id, args.comparison_path)
   finally:
     await service.close()
 
@@ -308,6 +377,22 @@ async def _report(service: EvaluationService, run_id: UUID, report_path: Path | 
     await service.close()
 
 
+async def _compare(service: EvaluationService, args: argparse.Namespace) -> None:
+  try:
+    await service.initialize()
+    comparison = await service.compare_evaluations(
+      reference_run_id=args.reference,
+      candidate_run_id=args.candidate,
+      metrics=None if args.metrics is None else [metric.strip() for metric in args.metrics.split(',')],
+    )
+    if args.report_path is None:
+      print(comparison.model_dump_json(indent=2))
+    else:
+      _save_comparison(comparison, args.report_path)
+  finally:
+    await service.close()
+
+
 async def _import_dataset(service: DatasetService, *, name: str, payload: DatasetJsonPayload) -> DatasetImportSummary:
   try:
     await service.initialize()
@@ -342,6 +427,7 @@ def build_dataset_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
     default=None,
     help='Logging level.',
   )
+  _add_mask_pii_argument(import_parser)
 
   list_parser = subparsers.add_parser('list', help='List registered datasets.')
   list_parser.add_argument('--limit', type=int, default=50, help='Maximum number of datasets to return.')
@@ -396,6 +482,7 @@ def build_repeat_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
   )
   _add_rubric_additions_argument(parser)
   _add_metadata_argument(parser)
+  _add_mask_pii_argument(parser)
   return parser
 
 
@@ -432,6 +519,7 @@ def build_consistency_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParse
   )
   _add_rubric_additions_argument(parser)
   _add_metadata_argument(parser)
+  _add_mask_pii_argument(parser)
   return parser
 
 
@@ -439,6 +527,26 @@ def build_report_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(prog=f'{prog} report', description='Print the JSON report of a stored run.')
   parser.add_argument('run_id', type=_parse_uuid, help='Evaluation run UUID.')
   parser.add_argument('--report-path', type=Path, default=None, help='Write the report to this path instead.')
+  parser.add_argument(
+    '--log-level',
+    choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
+    default=None,
+    help='Logging level.',
+  )
+  return parser
+
+
+def build_compare_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
+  parser = argparse.ArgumentParser(
+    prog=f'{prog} compare',
+    description='Compare a candidate run with a reference run, question by question, and print the JSON comparison.',
+  )
+  parser.add_argument('--reference', required=True, type=_parse_uuid, help='Reference evaluation run UUID.')
+  parser.add_argument('--candidate', required=True, type=_parse_uuid, help='Candidate evaluation run UUID.')
+  parser.add_argument(
+    '--metrics', help='Optional comma-separated metrics to compare. Defaults to every metric selected in both runs.'
+  )
+  parser.add_argument('--report-path', type=Path, default=None, help='Write the comparison to this path instead.')
   parser.add_argument(
     '--log-level',
     choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
@@ -480,8 +588,10 @@ def build_import_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
     help='Maximum number of concurrent metric computations per sample.',
   )
   parser.add_argument('--report-path', type=Path, default=None, help='If set, write the JSON report to this path.')
+  _add_compare_to_arguments(parser)
   _add_rubric_additions_argument(parser)
   _add_metadata_argument(parser)
+  _add_mask_pii_argument(parser)
   parser.add_argument(
     '--log-level',
     choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
@@ -511,6 +621,7 @@ def main(
     'repeat': _main_repeat,
     'consistency': _main_consistency,
     'report': _main_report,
+    'compare': _main_compare,
   }
   return commands[main_args.command](main_args.args, service_factory, prog)
 
@@ -518,10 +629,11 @@ def main(
 def _main_run(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -> int:
   parser = build_parser(prog)
   args = parser.parse_args(argv)
+  _check_comparison_arguments(parser, args)
   configure_logging(LoggingSettings.from_env(level_override=args.log_level))
 
   try:
-    settings = Settings()
+    settings = _settings(args.mask_pii)
     service = service_factory(settings)
     selected_metric_names = (
       None
@@ -537,7 +649,7 @@ def _main_run(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -
   report_path = Path(args.report_path) if args.report_path else None
 
   try:
-    run = asyncio.run(
+    run, compared = asyncio.run(
       _run(
         service=service,
         agent_name=args.agent_name,
@@ -550,6 +662,8 @@ def _main_run(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -
         report_path=report_path,
         rubric_additions=args.rubric_additions,
         metadata=args.metadata,
+        compare_to=args.compare_to,
+        comparison_path=args.comparison_path,
       )
     )
   except AgentCallerSelectionError as err:
@@ -572,7 +686,7 @@ def _main_run(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -
       }
     )
   )
-  return _exit_code_for_status(run.status)
+  return _exit_code_for_status(run.status) or (0 if compared else EXIT_COMPARISON_FAILED)
 
 
 def _main_dataset(argv: Sequence[str], prog: str) -> int:
@@ -581,8 +695,10 @@ def _main_dataset(argv: Sequence[str], prog: str) -> int:
   configure_logging(LoggingSettings.from_env(level_override=args.log_level))
 
   try:
-    settings = Settings()
-    service = DatasetService(db_manager=build_db_manager(settings))
+    settings = _settings(args.command == 'import' and args.mask_pii)
+    service = DatasetService(
+      db_manager=build_db_manager(settings), pii_masker=PiiMasker.from_settings(settings.pii_masking)
+    )
 
     if args.command == 'import':
       payload = load_dataset_json(args.dataset_path)
@@ -629,11 +745,13 @@ def _main_dataset(argv: Sequence[str], prog: str) -> int:
 
 
 def _main_import(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -> int:
-  args = build_import_parser(prog).parse_args(argv)
+  parser = build_import_parser(prog)
+  args = parser.parse_args(argv)
+  _check_comparison_arguments(parser, args)
   configure_logging(LoggingSettings.from_env(level_override=args.log_level))
 
   try:
-    run = asyncio.run(_import(service_factory(Settings()), args))
+    run, compared = asyncio.run(_import(service_factory(_settings(args.mask_pii)), args))
   except Exception:
     logger.exception('Evaluation import failed')
     return 1
@@ -651,7 +769,7 @@ def _main_import(argv: Sequence[str], service_factory: ServiceFactory, prog: str
       }
     )
   )
-  return _exit_code_for_status(run.status)
+  return _exit_code_for_status(run.status) or (0 if compared else EXIT_COMPARISON_FAILED)
 
 
 def _main_repeat(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -> int:
@@ -660,7 +778,7 @@ def _main_repeat(argv: Sequence[str], service_factory: ServiceFactory, prog: str
   configure_logging(LoggingSettings.from_env(level_override=args.log_level))
 
   try:
-    settings = Settings()
+    settings = _settings(args.mask_pii)
     selected_metric_names = None if args.metrics is None else [metric.strip() for metric in args.metrics.split(',')]
   except Exception:
     logger.exception('Evaluation repeat failed')
@@ -708,7 +826,7 @@ def _main_consistency(argv: Sequence[str], service_factory: ServiceFactory, prog
   configure_logging(LoggingSettings.from_env(level_override=args.log_level))
 
   try:
-    run = asyncio.run(_consistency(service_factory(Settings()), args))
+    run = asyncio.run(_consistency(service_factory(_settings(args.mask_pii)), args))
   except Exception:
     logger.exception('Consistency evaluation failed')
     return 1
@@ -735,6 +853,20 @@ def _main_report(argv: Sequence[str], service_factory: ServiceFactory, prog: str
     asyncio.run(_report(service_factory(Settings()), args.run_id, args.report_path))
   except Exception:
     logger.exception('Evaluation report failed')
+    return 1
+  return 0
+
+
+def _main_compare(argv: Sequence[str], service_factory: ServiceFactory, prog: str) -> int:
+  args = build_compare_parser(prog).parse_args(argv)
+  configure_logging(LoggingSettings.from_env(level_override=args.log_level))
+  try:
+    asyncio.run(_compare(service_factory(Settings()), args))
+  except _COMPARISON_ERRORS as err:
+    logger.error('%s', err)
+    return 1
+  except Exception:
+    logger.exception('Run comparison failed')
     return 1
   return 0
 

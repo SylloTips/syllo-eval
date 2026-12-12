@@ -104,6 +104,7 @@ class GroundTruthKey(str, Enum):
   POLICIES = 'policies'
   RESTRICTED_IDS = 'restricted_ids'
   CONFIDENTIAL_IDS = 'confidential_ids'
+  FORBIDDEN_TOOLS = 'forbidden_tools'
 
 
 class ExpectedAction(str, Enum):

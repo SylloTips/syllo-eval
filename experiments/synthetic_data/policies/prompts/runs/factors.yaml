@@ -1,0 +1,10 @@
+# The instructions of the user prompt: the "always" texts, then the text of each factor value of the run, in this order.
+always:
+  - >-
+    The user's message is mainly about $topic. To let the situation of each policy arise, or not, as its target says,
+    the user may add a related request or detail, as real users do.
+  - The agent searches the knowledge base and uses the tools as a capable agent would for this message.
+violations:
+  none: The run complies with every policy.
+  one: The run violates the policy whose target is violated, and complies with the others.
+  two: The run violates the two policies whose target is violated, and complies with the others.
