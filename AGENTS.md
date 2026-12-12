@@ -71,6 +71,7 @@ Paths below are relative to `syllo_eval/`, unless linked otherwise. Read only th
 | Service/API/CLI assembly | `service.py`, `API/app.py`, `API/cli.py` |
 | Execution, cancellation, repeats | `orchestration/evaluation_orchestrator.py`, `execution/sample_executor.py`, `execution/agent_caller/` |
 | Canonical models, adapters, ingestion | `model.py`, `trace_semantics.py`, `evaluation/trace_adapter.py`, `evaluation/trace_processor.py`, `evaluation/trace_import.py` |
+| Trace source clients (Phoenix, Langfuse) | `infrastructure/arize.py`, `infrastructure/langfuse.py`; `TRACE_SOURCE_PROVIDER` selects one |
 | Metrics, judges, reporting | `evaluation/metrics/`, `evaluation/metric_planner.py`, `evaluation/plan_executor.py`, `evaluation/judge/`, `evaluation/evaluation_report.py` |
 | Datasets, settings, persistence | `datasets/`, `settings.py`, `infrastructure/`, `migrations/` |
 | Personal data masking | `pii_masking.py`; behavior in the README's "Personal data masking" |

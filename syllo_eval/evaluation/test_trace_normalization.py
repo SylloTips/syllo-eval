@@ -5,7 +5,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from syllo_eval.evaluation.trace_adapter import PhoenixTraceAdapter
+from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, PhoenixTraceAdapter
 from syllo_eval.evaluation.trace_processor import TraceProcessor
 from syllo_eval.evaluation.metric_planner import MetricPlanner
 from syllo_eval.evaluation.metrics.contracts import SpanGroupEvaluationMetric, MetricComputationResult
@@ -16,7 +16,7 @@ from syllo_eval.evaluation.metrics.implementations.rag.set_precision import (
 from syllo_eval.evaluation.metrics.test_support import span, truth
 from syllo_eval.infrastructure.arize import PhoenixClient
 from syllo_eval.settings import PhoenixSettings
-from syllo_eval.trace_semantics import PlanSnapshot, PlannedStep, RetrievalResult, RetrievalItem
+from syllo_eval.trace_semantics import LlmUsage, PlanSnapshot, PlannedStep, RetrievalResult, RetrievalItem
 
 
 def record(id, parent=None, name='custom', output=None, **fields):
@@ -54,6 +54,133 @@ class TraceNormalizationTest(unittest.TestCase):
       PlanSnapshot(id='p', steps=[PlannedStep(id='a', operation='search', depends_on=['a'])])
     with self.assertRaises(ValueError):
       RetrievalResult(kind='document', availability='unavailable', items=[RetrievalItem(id='d')])
+
+
+def observation(id, parent=None, type='SPAN', **fields):
+  return {
+    'id': id,
+    'traceId': 't',
+    'parentObservationId': parent,
+    'type': type,
+    'startTime': '2026-12-12T10:00:00.000Z',
+    'endTime': '2026-12-12T10:00:02.000Z',
+    **fields,
+  }
+
+
+class LangfuseTraceNormalizationTest(unittest.TestCase):
+  def test_observations_get_the_span_types_and_payloads_phoenix_gives_openinference_spans(self):
+    result = LangfuseTraceAdapter().normalize(
+      't',
+      [
+        observation(
+          'root',
+          type='CHAIN',
+          name='agent',
+          input='{"message": "Hi?"}',
+          output='Hello.',
+          isRootObservation=True,
+          metadata={'attributes.openinference.span.kind': 'CHAIN', 'request_id': 'r1'},
+        ),
+        observation('search', 'root', type='RETRIEVER', metadata={'attributes.openinference.span.kind': 'RETRIEVER'}),
+        observation('rerank', 'root', metadata={'attributes.openinference.span.kind': 'RERANKER'}),
+        observation(
+          'llm',
+          'root',
+          type='GENERATION',
+          input='',
+          level='ERROR',
+          statusMessage='Rate limited',
+          endTime='2026-12-12T10:00:03.000Z',
+        ),
+        observation('step', 'root', name=None, level='WARNING'),
+      ],
+    )
+
+    spans = {span.external_id: span for span in result.spans}
+    self.assertEqual(
+      {id: span.span_type for id, span in spans.items()},
+      {'root': 'agent_root', 'search': 'retrieval', 'rerank': 'reranker', 'llm': 'llm', 'step': 'unknown'},
+    )
+    root, llm, step = spans['root'], spans['llm'], spans['step']
+    self.assertEqual((root.input_data, root.output_data, root.status), ({'message': 'Hi?'}, 'Hello.', 'unset'))
+    self.assertEqual(root.metadata, {'attributes.openinference.span.kind': 'CHAIN', 'request_id': 'r1'})
+    self.assertEqual((llm.input_data, llm.output_data, llm.status), (None, None, 'error'))
+    self.assertEqual((llm.metadata or {})['langfuse.status_message'], 'Rate limited')
+    self.assertEqual((step.name, step.status, step.parent_span_id), ('step', 'unset', 'root'))
+    self.assertEqual((result.trace.source, result.trace.adapter), ('langfuse', 'langfuse:1'))
+    self.assertEqual(
+      (result.trace.start_time, result.trace.end_time),
+      (datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc), datetime(2026, 12, 12, 10, 0, 3, tzinfo=timezone.utc)),
+    )
+
+  def test_usage_counts_cached_and_reasoning_tokens_and_an_unpriced_call_has_no_cost(self):
+    result = LangfuseTraceAdapter().normalize(
+      't',
+      [
+        observation('root', type='AGENT'),
+        observation(
+          'priced',
+          'root',
+          type='GENERATION',
+          model='gpt-5-mini',
+          metadata={'attributes.llm.provider': 'openai'},
+          usageDetails={
+            'input': 70,
+            'input_cached_tokens': 30,
+            'output': 15,
+            'output_reasoning_tokens': 5,
+            'total': 120,
+          },
+          costDetails={'input': 0.001, 'output': 0.002, 'total': 0.003},
+          totalCost=0.003,
+        ),
+        # Langfuse sends a total cost of 0 when it knows no price for the model.
+        observation(
+          'unpriced', 'root', type='GENERATION', model='own-model', usageDetails={}, costDetails={}, totalCost=0
+        ),
+      ],
+    )
+
+    spans = {span.external_id: span for span in result.spans}
+    self.assertEqual(
+      spans['priced'].semantics.usage,
+      LlmUsage(
+        call_id='priced',
+        provider='openai',
+        model='gpt-5-mini',
+        input_tokens=100,
+        output_tokens=20,
+        total_tokens=120,
+        cached_input_tokens=30,
+        reasoning_tokens=5,
+        cost=0.003,
+        currency='USD',
+      ),
+    )
+    self.assertEqual(spans['unpriced'].semantics.usage, LlmUsage(call_id='unpriced', model='own-model'))
+    self.assertEqual(spans['root'].span_type, 'agent_root')
+    self.assertIsNone(spans['root'].semantics.usage)
+
+  def test_an_app_root_starts_the_trace_and_an_event_takes_no_time(self):
+    result = LangfuseTraceAdapter().normalize(
+      't',
+      [
+        observation('root', 'outside', isRootObservation=True),
+        observation('event', 'root', type='EVENT', endTime=None),
+      ],
+    )
+
+    spans = {span.external_id: span for span in result.spans}
+    self.assertEqual((spans['root'].parent_span_id, spans['root'].span_type), (None, 'agent_root'))
+    self.assertEqual((spans['event'].span_type, spans['event'].end_time), ('event', spans['event'].start_time))
+    for records, message in [
+      ([observation('root', endTime=None)], 'root has no end time'),
+      ([observation('root'), observation('child', 'missing')], 'Missing parent span: missing'),
+      ([], 'No observations found'),
+    ]:
+      with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+        LangfuseTraceAdapter().normalize('t', records)
 
 
 class DocumentGroup(SpanGroupEvaluationMetric):

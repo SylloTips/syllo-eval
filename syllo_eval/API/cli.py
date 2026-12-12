@@ -480,7 +480,9 @@ def build_import_parser(prog: str = 'syllo-eval') -> argparse.ArgumentParser:
   parser.add_argument('--agent-version-tag', required=True, type=_parse_non_empty, help='Agent version tag.')
   parser.add_argument('--dataset-id', required=True, type=_parse_uuid, help='Dataset UUID the traces answer.')
   parser.add_argument(
-    '--trace-adapter', default='phoenix', type=_parse_non_empty, help='Registered adapter that normalizes the spans.'
+    '--trace-adapter',
+    type=_parse_non_empty,
+    help='Registered adapter that normalizes the spans. Defaults to the trace source of TRACE_SOURCE_PROVIDER.',
   )
   parser.add_argument(
     '--metrics',

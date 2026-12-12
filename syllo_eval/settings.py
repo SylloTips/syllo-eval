@@ -84,6 +84,40 @@ class PhoenixSettings(EnvSettings):
     return tuple(name.strip().lower() for name in names)
 
 
+class LangfuseSettings(EnvSettings):
+  """A Langfuse v4 project; the Langfuse SDK reads the same base URL and keys, so one environment serves both."""
+
+  model_config = SettingsConfigDict(env_prefix='LANGFUSE_')
+
+  base_url: str = Field(default='https://cloud.langfuse.com', min_length=1)
+  public_key: str | None = None
+  secret_key: SecretStr | None = None
+  timeout_seconds: float = Field(default=60.0, gt=0)
+  # Attempts per request that fails with a network error, a rate limit or a server error, and per trace fetch while
+  # an observation names a parent that Langfuse has not stored yet.
+  max_retries: int = Field(default=5, ge=1)
+  trace_fetch_initial_backoff_seconds: float = Field(default=5.0, gt=0)
+  trace_fetch_max_backoff_seconds: float = Field(default=30.0, gt=0)
+  request_id_lookup_max_attempts: int = Field(default=10, ge=1)
+  request_id_lookup_initial_backoff_seconds: float = Field(default=2.0, gt=0)
+  request_id_lookup_max_backoff_seconds: float = Field(default=30.0, gt=0)
+  request_id_lookup_time_window_seconds: float = Field(default=600.0, gt=0)
+  # Root-observation metadata key holding the request ID; Langfuse files a plain span attribute under `attributes.`.
+  request_id_metadata_key: str = Field(default='request_id', min_length=1)
+
+
+class TraceSourceSettings(EnvSettings):
+  model_config = SettingsConfigDict(env_prefix='TRACE_SOURCE_')
+
+  # Where fresh runs fetch traces from; its adapter also normalizes agents without one and imports without a name.
+  provider: Literal['phoenix', 'langfuse'] = 'phoenix'
+
+  @field_validator('provider', mode='before')
+  @classmethod
+  def _normalize_provider(cls, value: Any) -> Any:
+    return value.strip().lower() if isinstance(value, str) else value
+
+
 class OpenAIJudgeSettings(EnvSettings):
   model_config = SettingsConfigDict(env_prefix='OPENAI_')
 
@@ -173,7 +207,9 @@ class Settings(EnvSettings):
   """Engine configuration consumed by ``EvaluationService``."""
 
   database: DatabaseSettings = Field(default_factory=DatabaseSettings)
+  trace_source: TraceSourceSettings = Field(default_factory=TraceSourceSettings)
   phoenix: PhoenixSettings = Field(default_factory=PhoenixSettings)
+  langfuse: LangfuseSettings = Field(default_factory=LangfuseSettings)
   llm_judge: LlmJudgeSettings = Field(default_factory=LlmJudgeSettings)
   orbitals: OrbitalsSettings = Field(default_factory=OrbitalsSettings)
   evaluation: EvaluationSettings = Field(default_factory=EvaluationSettings)

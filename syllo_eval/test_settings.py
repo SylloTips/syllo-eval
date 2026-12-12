@@ -7,9 +7,11 @@ from unittest.mock import patch
 from syllo_eval.settings import (
   DatabaseSettings,
   EvaluationSettings,
+  LangfuseSettings,
   LlmJudgeSettings,
   PiiMaskingSettings,
   Settings,
+  TraceSourceSettings,
   load_settings_env,
 )
 
@@ -40,6 +42,17 @@ class SettingsTest(unittest.TestCase):
     self.assertEqual(settings.phoenix.request_id_lookup_max_backoff_seconds, 30.0)
     self.assertEqual(settings.phoenix.request_id_lookup_time_window_seconds, 600.0)
     self.assertEqual(settings.phoenix.request_id_attribute, 'request_id')
+    self.assertEqual(settings.trace_source.provider, 'phoenix')
+    self.assertEqual(settings.langfuse.base_url, 'https://cloud.langfuse.com')
+    self.assertEqual(settings.langfuse.timeout_seconds, 60.0)
+    self.assertEqual(settings.langfuse.max_retries, 5)
+    self.assertEqual(settings.langfuse.trace_fetch_initial_backoff_seconds, 5.0)
+    self.assertEqual(settings.langfuse.trace_fetch_max_backoff_seconds, 30.0)
+    self.assertEqual(settings.langfuse.request_id_lookup_max_attempts, 10)
+    self.assertEqual(settings.langfuse.request_id_lookup_initial_backoff_seconds, 2.0)
+    self.assertEqual(settings.langfuse.request_id_lookup_max_backoff_seconds, 30.0)
+    self.assertEqual(settings.langfuse.request_id_lookup_time_window_seconds, 600.0)
+    self.assertEqual(settings.langfuse.request_id_metadata_key, 'request_id')
     self.assertEqual(settings.llm_judge.gemini.model, 'gemini-3.1-flash-lite')
     self.assertEqual(settings.llm_judge.gemini.output_attempts, 3)
     self.assertEqual(settings.llm_judge.openai.output_attempts, 3)
@@ -71,6 +84,31 @@ class SettingsTest(unittest.TestCase):
       with self.subTest(invalid=invalid), patch.dict(os.environ, invalid, clear=True):
         with self.assertRaises(ValueError):
           PiiMaskingSettings()
+
+  def test_trace_source_selects_langfuse_whose_block_reads_the_langfuse_sdk_variables(self) -> None:
+    secret = 'sk-lf-synthetic-secret'
+    environment = {
+      'TRACE_SOURCE_PROVIDER': ' Langfuse ',
+      'LANGFUSE_BASE_URL': 'https://langfuse.example.com',
+      'LANGFUSE_PUBLIC_KEY': 'pk-lf-synthetic',
+      'LANGFUSE_SECRET_KEY': secret,
+      'LANGFUSE_REQUEST_ID_METADATA_KEY': 'attributes.request_id',
+    }
+    with patch.dict(os.environ, environment, clear=True):
+      settings = Settings()
+
+    self.assertEqual(settings.trace_source.provider, 'langfuse')
+    self.assertEqual(settings.langfuse.base_url, 'https://langfuse.example.com')
+    self.assertEqual(settings.langfuse.public_key, 'pk-lf-synthetic')
+    assert settings.langfuse.secret_key is not None
+    self.assertEqual(settings.langfuse.secret_key.get_secret_value(), secret)
+    self.assertNotIn(secret, repr(settings))
+    self.assertEqual(settings.langfuse.request_id_metadata_key, 'attributes.request_id')
+    with patch.dict(os.environ, {'TRACE_SOURCE_PROVIDER': 'datadog'}, clear=True):
+      with self.assertRaises(ValueError):
+        TraceSourceSettings()
+    with patch.dict(os.environ, {'LANGFUSE_SECRET_KEY': '  '}, clear=True):
+      self.assertIsNone(LangfuseSettings().secret_key)
 
   def test_retrieval_span_types_are_a_json_list_of_names(self) -> None:
     with patch.dict(os.environ, {'EVALUATION_RETRIEVAL_SPAN_TYPES': '[" retrieval "]'}, clear=True):

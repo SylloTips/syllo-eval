@@ -7,15 +7,18 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+from pydantic import SecretStr
+
 from syllo_eval.evaluation.metrics.contracts import MetricComputationResult, SpanEvaluationMetric
 from syllo_eval.evaluation.metric_planner import MetricPlanner
 from syllo_eval.evaluation.metric_registry import MetricRegistry
 from syllo_eval.evaluation.plan_executor import PlanExecutor
-from syllo_eval.evaluation.test_trace_import import phoenix_trace
-from syllo_eval.evaluation.trace_adapter import PhoenixTraceAdapter
+from syllo_eval.evaluation.test_trace_import import langfuse_trace, phoenix_trace
+from syllo_eval.evaluation.trace_adapter import LangfuseTraceAdapter, PhoenixTraceAdapter
 from syllo_eval.evaluation.trace_import import TraceImportError
 from syllo_eval.evaluation.trace_processor import TraceProcessingResult
 from syllo_eval.infrastructure.database import DatabaseManager
+from syllo_eval.infrastructure.exceptions import ConfigurationError
 from syllo_eval.model import (
   Agent,
   EvaluationRun,
@@ -38,7 +41,15 @@ from syllo_eval.service import (
   MetricSelectionError,
   _build_metric_registry,
 )
-from syllo_eval.settings import EvaluationSettings, LlmJudgeSettings, OrbitalsSettings, PiiMaskingSettings, Settings
+from syllo_eval.settings import (
+  EvaluationSettings,
+  LangfuseSettings,
+  LlmJudgeSettings,
+  OrbitalsSettings,
+  PiiMaskingSettings,
+  Settings,
+  TraceSourceSettings,
+)
 
 
 class _CustomMetric(SpanEvaluationMetric):
@@ -846,6 +857,100 @@ class TestExtensionPoints(unittest.IsolatedAsyncioTestCase):
     trace_processor_factory.assert_called_once_with(
       trace_client=trace_client, db_manager=db_manager, adapter=None, pii_masker=None
     )
+
+  async def test_langfuse_source_builds_its_client_and_adapter_unless_they_are_supplied(self) -> None:
+    db_manager = cast(DatabaseManager, object())
+    settings = Settings(
+      trace_source=TraceSourceSettings(provider='langfuse'),
+      langfuse=LangfuseSettings(public_key='pk-lf-test', secret_key=SecretStr('sk-lf-test')),
+    )
+    injected_client, own_adapter = MagicMock(), MagicMock()
+    for trace_client, trace_adapter in [(None, None), (injected_client, None), (None, own_adapter)]:
+      with self.subTest(injected_client=trace_client is not None, own_adapter=trace_adapter is not None):
+        service = EvaluationService(
+          settings=settings, db_manager=db_manager, include_builtin_metrics=False, trace_client=trace_client
+        )
+        with (
+          patch('syllo_eval.service.MetricRegistry.sync_with_persistence', new_callable=AsyncMock),
+          patch('syllo_eval.service.TraceProcessor') as trace_processor_factory,
+          patch('syllo_eval.service.LangfuseClient') as langfuse_factory,
+          patch('syllo_eval.service.PhoenixClient') as phoenix_factory,
+          patch('syllo_eval.service.EvaluationOrchestrator'),
+        ):
+          await service._build_execution_from_plan(
+            agent_id=uuid4(),
+            dataset_id=uuid4(),
+            selected_metric_names=[],
+            planned_sample_ids=[],
+            max_concurrent_samples=None,
+            max_concurrent_tasks=None,
+            sample_trace_timeout=None,
+            sample_compute_timeout=None,
+            trace_adapter=trace_adapter,
+          )
+
+        kwargs = trace_processor_factory.call_args.kwargs
+        phoenix_factory.assert_not_called()
+        if trace_client is None:
+          langfuse_factory.assert_called_once_with(settings.langfuse)
+          self.assertIs(kwargs['trace_client'], langfuse_factory.return_value)
+        else:
+          langfuse_factory.assert_not_called()
+          self.assertIs(kwargs['trace_client'], injected_client)
+        if trace_adapter is None:
+          self.assertIsInstance(kwargs['adapter'], LangfuseTraceAdapter)
+        else:
+          self.assertIs(kwargs['adapter'], own_adapter)
+
+  async def test_langfuse_source_without_keys_fails_before_a_run_is_created(self) -> None:
+    service = EvaluationService(
+      settings=Settings(trace_source=TraceSourceSettings(provider='langfuse'), langfuse=LangfuseSettings()),
+      db_manager=cast(DatabaseManager, object()),
+      include_builtin_metrics=False,
+    )
+
+    with (
+      patch.dict('os.environ', {}, clear=True),
+      patch('syllo_eval.service.MetricRegistry.sync_with_persistence', new_callable=AsyncMock),
+      patch('syllo_eval.service.EvaluationOrchestrator') as orchestrator_factory,
+      self.assertRaisesRegex(ConfigurationError, 'LANGFUSE_PUBLIC_KEY'),
+    ):
+      await service._build_execution_from_plan(
+        agent_id=uuid4(),
+        dataset_id=uuid4(),
+        selected_metric_names=[],
+        planned_sample_ids=[],
+        max_concurrent_samples=None,
+        max_concurrent_tasks=None,
+        sample_trace_timeout=None,
+        sample_compute_timeout=None,
+      )
+    orchestrator_factory.assert_not_called()
+
+  async def test_import_without_an_adapter_name_uses_the_configured_trace_source(self) -> None:
+    for trace_source, adapter_type, trace in [
+      (TraceSourceSettings(provider='phoenix'), PhoenixTraceAdapter, phoenix_trace('trace-1', 'question')),
+      (TraceSourceSettings(provider='langfuse'), LangfuseTraceAdapter, langfuse_trace('trace-1', 'question')),
+    ]:
+      with self.subTest(provider=trace_source.provider):
+        service = EvaluationService(
+          settings=Settings(trace_source=trace_source),
+          db_manager=cast(DatabaseManager, object()),
+          custom_metrics=[_CustomMetric()],
+          include_builtin_metrics=False,
+        )
+        with (
+          patch('syllo_eval.service.normalize_imported_trace', side_effect=TraceImportError('stop')) as normalize,
+          self.assertRaisesRegex(TraceImportError, 'stop'),
+        ):
+          await service.import_evaluation(
+            agent_name='custom-agent',
+            agent_version_tag='v1',
+            dataset_id=uuid4(),
+            traces=[trace],
+            selected_metric_names=['custom_metric'],
+          )
+        self.assertIsInstance(normalize.call_args.args[0], adapter_type)
 
   async def test_evaluation_overrides_reach_orchestrator_and_run_snapshot(self) -> None:
     orchestrator = MagicMock()

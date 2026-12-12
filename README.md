@@ -12,7 +12,8 @@ persist run plan → call agent → fetch, normalize, and persist trace → plan
 
 - **Agent callers** execute your agent for a sample and return a request ID.
 - **Trace source clients** resolve that request ID to a trace and fetch its records.
-  [Arize Phoenix](https://github.com/Arize-ai/phoenix) is supported out of the box.
+  [Arize Phoenix](https://github.com/Arize-ai/phoenix) and [Langfuse](https://langfuse.com) are supported out of the box,
+  and `TRACE_SOURCE_PROVIDER` chooses which one a run reads.
 - **Trace adapters** turn raw records into canonical spans with typed semantics: request, answer, retrieval result sets,
   plan snapshots, executed steps, and LLM usage.
 - **Metrics** read only those canonical observations, so they work with any agent whose adapter emits them.
@@ -34,7 +35,7 @@ source. [Metrics](#metrics) explains how it scores the answers.
 - [Poetry](https://python-poetry.org/)
 - PostgreSQL (a `docker-compose.yml` is included) and the `libpq` client library, for example
   `brew install libpq` or `apt install libpq5`
-- A Phoenix instance your agent reports traces to, or your own trace source client
+- A Phoenix instance or a Langfuse project that your agent reports traces to, or your own trace source client
 - Optional: an OpenAI-compatible or Gemini API key for the LLM-judge metrics, and an
   [Orbitals](https://orbitals.principled.app) API key for the claim-extractor metrics
 
@@ -154,6 +155,15 @@ class MyAgentCaller:
 
 With the default Phoenix client, the request ID must be recorded as a `request_id` attribute on the trace's root span.
 
+To read traces from Langfuse, set `TRACE_SOURCE_PROVIDER=langfuse` and the project's `LANGFUSE_PUBLIC_KEY` and
+`LANGFUSE_SECRET_KEY`, the same variables that the Langfuse SDK reads. The request ID must then be in the metadata of
+the trace's root observation, under the key `request_id`. With the Langfuse SDK, call
+`propagate_attributes(metadata={'request_id': request_id})` around the agent's run, or just inside its root span.
+Langfuse keeps the attributes of spans sent through plain OpenTelemetry, such as OpenInference spans, under
+`attributes.` in the metadata, so a `request_id` span attribute needs
+`LANGFUSE_REQUEST_ID_METADATA_KEY=attributes.request_id`. The client reads Langfuse's v2 observations API. Langfuse
+Cloud serves it; a self-hosted deployment serves it only in Langfuse v4 write mode, and otherwise answers 404.
+
 An adapter turns the fetched records into canonical observations for metrics to read. This one extends the built-in
 Phoenix adapter with the question, the answer, and the selected snippets, assuming the agent's root span records the
 input `{"message": ...}` and the output `{"answer": ..., "snippet_ids": [...]}`, with snippets in no relevance order:
@@ -179,6 +189,9 @@ class MyTraceAdapter(PhoenixTraceAdapter):
     return result
 ```
 
+With Langfuse, subclass `LangfuseTraceAdapter` instead and keep the rest: it decodes each observation's input and
+output the same way.
+
 Register callers and adapters by agent name in a service factory:
 
 ```python
@@ -197,8 +210,9 @@ def build_service(settings: Settings) -> EvaluationService:
 Agents without a registered adapter get no answer, retrieval, or plan, and metrics missing their input are recorded as
 skipped. See [trace normalization](docs/trace-normalization.md) for the full adapter contract.
 
-To read traces from a backend other than Phoenix, pass a `trace_client` implementing `TraceSourceClient`
-(`get_trace_id_by_request_id` and `get_trace_json`), plus an adapter for its records unless they have Phoenix's shape.
+To read traces from a backend other than Phoenix or Langfuse, pass a `trace_client` implementing `TraceSourceClient`
+(`get_trace_id_by_request_id` and `get_trace_json`), plus an adapter for its records, unless the adapter of the
+configured trace source can read them.
 A `trace_integration` replaces fetching, normalization, and persistence altogether: it must return a validated
 `TraceProcessingResult` that is already stored in the evaluation database.
 
@@ -210,8 +224,9 @@ To send judge calls elsewhere, pass `judge_client_factory`: it receives `setting
 `llm_judge_model` and `llm_judge_models`; a client without them, or a run without judge metrics, records none.
 `LLM_JUDGE_PROVIDER` still enables the judge metrics.
 
-Imports pick their adapter by name rather than by agent, so no caller or agent configuration is needed. `phoenix` is
-built in; register others with `trace_adapters_by_name={'my-source': MyTraceAdapter()}`.
+Imports pick their adapter by name rather than by agent, so no caller or agent configuration is needed. `phoenix` and
+`langfuse` are built in, and an import without an adapter name uses the one of `TRACE_SOURCE_PROVIDER`. Register others
+with `trace_adapters_by_name={'my-source': MyTraceAdapter()}`.
 
 ### Your own CLI and HTTP API
 
@@ -294,7 +309,9 @@ poetry run my-eval report <evaluation-run-uuid>
 `import`.
 
 A trace file holds one trace, `{"trace_id": "...", "spans": [...]}`, where `spans` are the source records the adapter
-expects; for `phoenix`, the flattened span records that `PhoenixClient.get_trace_json` returns. The request text comes from
+expects. For `phoenix`, they are the flattened span records that `PhoenixClient.get_trace_json` returns. For
+`langfuse`, they are the observations of Langfuse's v2 observations API, read with the field groups
+`core,basic,io,metadata,model,usage`, as `LangfuseClient.get_trace_json` returns them. The request text comes from
 the root span's `semantics.request`, or its text input when the adapter sets none. An import fails before creating a run
 when a file is invalid, the adapter is unknown, or a trace does not match exactly one sample.
 
@@ -323,7 +340,7 @@ poetry run uvicorn my_eval.app:app --port 8005
 | `GET` | `/evaluations` | List runs, newest first |
 | `GET` | `/evaluations/{id}` | Run status with per-sample counts and metadata |
 | `GET` | `/evaluations/{id}/report` | Aggregated report of a finished run |
-| `POST` | `/evaluations/import` | Score exported traces in the background (start fields plus `traces` and optional `trace_adapter`, default `phoenix`) |
+| `POST` | `/evaluations/import` | Score exported traces in the background (start fields plus `traces` and optional `trace_adapter`, by default the one of `TRACE_SOURCE_PROVIDER`) |
 | `POST` | `/evaluations/{id}/repeat` | Recompute metrics over the stored traces of a finished run (optional `metrics`, `rubric_additions`, `sample_ids` and `metadata`) |
 | `POST` | `/evaluations/consistency` | Check in the background whether finished runs of one agent version give equivalent answers (`run_ids`, at least two, optional `rubric_additions` and `metadata`) |
 | `POST` | `/evaluations/{id}/cancel` | Best-effort cancellation; the run ends as `FAILED` |
@@ -589,10 +606,14 @@ In Python, you can build `Settings` directly instead.
 |---|---|---|
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` | `localhost`, `5432`, `pg-syllo-eval`, `postgres` | PostgreSQL connection |
 | `DB_PASSWORD` | — | Required |
+| `TRACE_SOURCE_PROVIDER` | `phoenix` | `phoenix` or `langfuse`: where fresh runs read the agent's traces, and the default import adapter |
 | `PHOENIX_BASE_URL` | `http://localhost:6006` | Phoenix server |
 | `PHOENIX_API_KEY`, `PHOENIX_PROJECT_ID` | — | Phoenix authentication and project |
 | `PHOENIX_REQUEST_ID_ATTRIBUTE` | `request_id` | Root-span attribute matched against the request ID; dots address nested attributes, e.g. `metadata.request_id` |
 | `PHOENIX_REQUEST_ID_EXCLUDED_ROOT_SPAN_NAMES` | `[]` | JSON list of root span names to ignore when resolving request IDs |
+| `LANGFUSE_BASE_URL` | `https://cloud.langfuse.com` | Langfuse server |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | — | Langfuse project keys, required with `TRACE_SOURCE_PROVIDER=langfuse` |
+| `LANGFUSE_REQUEST_ID_METADATA_KEY` | `request_id` | Root-observation metadata key matched against the request ID; `attributes.request_id` for an OpenTelemetry span attribute |
 | `LLM_JUDGE_PROVIDER` | — | `openai` or `gemini`; enables the judge metrics |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | —, `https://api.openai.com/v1`, `gpt-5-mini` | OpenAI judge |
 | `OPENAI_USE_RESPONSES_API` | `true` | Set to `false` for OpenAI-compatible endpoints without the Responses API |

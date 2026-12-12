@@ -70,12 +70,17 @@ class ServiceFactoryTest(unittest.TestCase):
       additions_path = Path(directory) / 'additions.json'
       additions_path.write_text('{"answer_correctness_judge": "Cite a source."}')
       argv = ['import', str(trace_path), '--agent-name', 'demo-agent', '--agent-version-tag', 'v1']
-      argv += ['--dataset-id', str(uuid4()), '--trace-adapter', 'custom-source', '--metrics', 'custom_metric']
+      argv += ['--dataset-id', str(uuid4()), '--metrics', 'custom_metric']
       argv += ['--rubric-additions', str(additions_path)]
+      default_service = MagicMock(initialize=AsyncMock(), close=AsyncMock())
+      default_service.import_evaluation = AsyncMock(return_value=MagicMock(execute=AsyncMock(return_value=run)))
       with patch.dict('os.environ', {}, clear=True), patch('syllo_eval.API.cli.load_settings_env'):
-        exit_code = main(argv, service_factory=MagicMock(return_value=service))
+        exit_code = main([*argv, '--trace-adapter', 'custom-source'], service_factory=MagicMock(return_value=service))
+        default_exit_code = main(argv, service_factory=MagicMock(return_value=default_service))
 
-    self.assertEqual(exit_code, 0)
+    # Without --trace-adapter the service reads the traces with the one of its configured trace source.
+    self.assertEqual((exit_code, default_exit_code), (0, 0))
+    self.assertIsNone(cast(Any, default_service.import_evaluation.await_args).kwargs['trace_adapter_name'])
     kwargs = cast(Any, service.import_evaluation.await_args).kwargs
     self.assertEqual([trace.trace_id for trace in kwargs['traces']], ['trace-1'])
     self.assertEqual(

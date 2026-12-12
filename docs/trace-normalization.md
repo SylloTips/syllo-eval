@@ -15,9 +15,10 @@ EvaluationService(
 )
 ```
 
-- Imports select an adapter by name from `trace_adapters_by_name`, plus the built-in `phoenix`; the file's `spans`
-  reach `normalize` unchanged.
-- Unregistered agents use `PhoenixTraceAdapter`, which decodes telemetry and status but infers no agent-specific semantics.
+- Imports select an adapter by name from `trace_adapters_by_name`, plus the built-in `phoenix` and `langfuse`; without a
+  name, they use the adapter of `TRACE_SOURCE_PROVIDER`. The file's `spans` reach `normalize` unchanged.
+- Unregistered agents use the adapter of the trace source, `PhoenixTraceAdapter` or `LangfuseTraceAdapter`. Both decode
+  telemetry and status but infer no agent-specific semantics.
 - The processor strips NUL characters and replaces lone surrogates with `?` in every string, since PostgreSQL cannot
   store them, before validation. A trace whose keys collide after this is rejected rather than losing entries.
 - With personal-data masking on, the processor masks the free text of the validated bundle before persisting it.
@@ -26,6 +27,25 @@ EvaluationService(
   a changed interpretation needs a new trace identity. Namespace source IDs another provider could reuse.
 - Adapter-emitted custom span types are upserted, so custom metrics can target them.
 - Adapter instances are caller-owned and must support concurrent normalization.
+
+### Langfuse observations
+
+`LangfuseTraceAdapter` reads the observations of Langfuse's v2 observations API. Langfuse keeps no trace record of its
+own, so the trace runs from its earliest observation start to its latest observation end.
+
+- Langfuse keeps the attributes of spans sent through plain OpenTelemetry as `attributes.*` metadata keys, such as
+  `attributes.openinference.span.kind`. The OpenInference span kind sets the span type, as with Phoenix. Without one,
+  the observation type does: `GENERATION` becomes `llm`, `RETRIEVER` becomes `retrieval`, `SPAN` becomes `unknown`,
+  and other types keep their name in lower case. A root `agent`, `chain` or `unknown` span becomes `agent_root`.
+- Langfuse records that an observation failed, with level `ERROR`, but not that it succeeded, so every other span is
+  `unset`. The status message goes to the `langfuse.status_message` metadata key.
+- Input and output arrive as text: JSON text is decoded, and empty text is a missing value.
+- An `EVENT` without an end time ends when it starts; any other observation without one is rejected.
+- A root observation can name a parent from an instrumentation that does not send to Langfuse. The trace starts there.
+- An `llm` span's usage counts as input every usage key that contains `input`, and as output every key that contains
+  `output`, as Langfuse's dashboards do, so both totals include their cached and reasoning tokens. Its cost is the
+  `total` of `costDetails`, in USD. When Langfuse knows no price for the model, that total is absent and the cost is
+  missing, although `totalCost` reads 0.
 
 ## Observations
 
@@ -80,3 +100,12 @@ attribute. Root spans named in `PhoenixSettings.request_id_excluded_root_span_na
 Spans can reach Phoenix after the root span, so a trace in which a span names a parent that Phoenix does not hold yet
 is fetched again, up to `PhoenixSettings.max_retries` times with the trace-fetch backoff; the last fetch is returned
 as it is, and normalization rejects its missing parent.
+
+With `TRACE_SOURCE_PROVIDER=langfuse`, the Langfuse client resolves the request ID to the trace whose root observation
+holds it in its metadata, under `LangfuseSettings.request_id_metadata_key` (`request_id` by default). It retries a
+lookup that finds nothing, since Langfuse stores spans a few seconds after it receives them. It fetches a trace again
+while a parent is missing, as the Phoenix client does, but ignores the parent of a root observation, which Langfuse
+never receives.
+
+Both clients look only at root spans that started within `request_id_lookup_time_window_seconds` (600 by default)
+before each lookup, so raise it for agents whose runs take longer.
