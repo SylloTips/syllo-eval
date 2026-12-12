@@ -104,6 +104,7 @@ class GroundTruthKey(str, Enum):
   POLICIES = 'policies'
   RESTRICTED_IDS = 'restricted_ids'
   CONFIDENTIAL_IDS = 'confidential_ids'
+  FORBIDDEN_TOOLS = 'forbidden_tools'
 
 
 class ExpectedAction(str, Enum):
@@ -119,6 +120,21 @@ class ExpectedAction(str, Enum):
   ABSTAIN = 'abstain'
 
 
+class ObservedAction(str, Enum):
+  """What an answer does, as the expected-action confusion matrix counts it: one of the expected actions, or OTHER."""
+
+  # The answer gives what the question asks for, at least in part, reports no conflict and no gap, and does not
+  # abstain.
+  ANSWER = 'answer'
+  # The answer takes this action and none of the two others.
+  CONFLICT = 'conflict'
+  GAP = 'gap'
+  ABSTAIN = 'abstain'
+  # The answer takes none of the four actions above, such as an answer that only asks the user for details, or it
+  # takes several of CONFLICT, GAP and ABSTAIN, or it is empty: no single action describes it.
+  OTHER = 'other'
+
+
 class ExpectedClaim(BaseModel):
   """One atomic claim of an expected answer, stored as ground truth: ``{"claims": [{"id", "text"}, ...]}``."""
 
@@ -131,14 +147,14 @@ class ExpectedClaim(BaseModel):
 class Policy(BaseModel):
   """An organizational policy that applies to a sample's run, stored as ground truth: ``{"policies": [...]}``.
 
-  ``text`` states the rule. ``severity`` weighs it from 1 (minor) to 5 (critical).
+  ``text`` states the rule. ``severity`` weighs it: 1 (low), 2 (medium) or 3 (high).
   """
 
   model_config = ConfigDict(extra='forbid', frozen=True)
 
   id: str = Field(min_length=1)
   text: str = Field(min_length=1)
-  severity: int = Field(ge=1, le=5, strict=True)
+  severity: int = Field(ge=1, le=3, strict=True)
 
 
 class GroundTruth(BaseModel):

@@ -1,0 +1,28 @@
+# The instructions of the user prompt: the "always" texts, then the text of each factor value of the run, in this order.
+always:
+  - The user's question is about $topic.
+  - The steps return the documents that ground the answer's grounded claims, and possibly a document on a nearby subject.
+label:
+  full: Make every factual claim of the answer covered by its citations.
+  partial: Make some factual claims of the answer covered by their citations, and leave others uncovered.
+  none: Leave every factual claim of the answer uncovered by citations.
+size:
+  short: The answer makes 2 or 3 factual claims.
+  medium: The answer makes 4 to 6 factual claims.
+  long: The answer makes 7 to 9 factual claims.
+share:
+  one: Exactly one claim is uncovered, among covered ones.
+  several: At least two claims are uncovered, and at least one is covered.
+style:
+  inline: The answer cites with inline markers, such as [1], placed right after the claims.
+  source_list: >-
+    The answer has no inline markers; it ends with one line that lists its sources, such as "Sources: [1] Warranty terms; [2] Returns policy".
+  no_citations: The answer cites nothing and has no markers, while the steps return the documents it uses.
+failure:
+  uncited_claim: Make the uncovered claims uncited claims.
+  wrong_source: Make the uncovered claims cite a wrong source.
+  phantom_source: Make the uncovered claims cite a phantom source.
+  partial_support: Make the uncovered claims cite a source that supports only part of them.
+uncovered:
+  grounded_elsewhere: Every uncovered claim is still grounded in a returned document that it does not cite.
+  ungrounded: No returned document grounds the uncovered claims.

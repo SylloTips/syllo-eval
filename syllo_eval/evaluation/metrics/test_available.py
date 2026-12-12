@@ -116,6 +116,8 @@ class MetricClientRequirementsTest(unittest.TestCase):
       'gap_reporting_recall_judge',
       'abstention_precision_judge',
       'abstention_recall_judge',
+      'action_accuracy_judge',
+      'answer_coverage_judge',
     ]
     judge_only = available_metric_names(llm_judge_enabled=True)
 
@@ -123,7 +125,11 @@ class MetricClientRequirementsTest(unittest.TestCase):
     start = judge_only.index(expected_action[0])
     self.assertEqual(judge_only[start : start + len(expected_action)], expected_action)
     self.assertEqual(required_clients(expected_action), MetricClientRequirements(judge=True))
-    rubric_additions = {expected_action[0]: 'Name both.', expected_action[-1]: 'Only harmful requests.'}
+    rubric_additions = {
+      expected_action[0]: 'Name both.',
+      'abstention_recall_judge': 'Only harmful requests.',
+      expected_action[-1]: 'A clarifying question is an answer.',
+    }
     built = build_available_metrics(judge_client=_FakeJudgeClient(), rubric_additions=rubric_additions)
     by_name = {metric.name: metric for metric in built}
     labelled = [name for name in expected_action if name != 'conflict_reporting_precision_context_judge']
@@ -136,13 +142,13 @@ class MetricClientRequirementsTest(unittest.TestCase):
     policy = [
       'policy_compliance_absolute_judge',
       'policy_compliance_weighted_judge',
-      *(f'policy_compliance_severity_{severity}_judge' for severity in range(1, 6)),
+      *(f'policy_compliance_severity_{severity}_judge' for severity in range(1, 4)),
       'policy_compliance_critical_violation_judge',
     ]
     judge_only = available_metric_names(llm_judge_enabled=True)
 
     start = judge_only.index(policy[0])
-    self.assertEqual(judge_only[start : start + 10], [*policy, 'access_violation', 'disclosure_violation_judge'])
+    self.assertEqual(judge_only[start : start + 8], [*policy, 'access_violation', 'disclosure_violation_judge'])
     self.assertIn('access_violation', available_metric_names(llm_judge_enabled=False))
     self.assertEqual(required_clients(policy), MetricClientRequirements(judge=True))
     self.assertEqual(required_clients(['access_violation']), MetricClientRequirements())
@@ -151,7 +157,7 @@ class MetricClientRequirementsTest(unittest.TestCase):
     built = build_available_metrics(judge_client=_FakeJudgeClient(), rubric_additions=rubric_additions)
     by_name = {metric.name: metric for metric in built}
     self.assertEqual({by_name[name].ground_truth_keys for name in policy}, {('policies',)})
-    self.assertEqual(by_name['access_violation'].ground_truth_keys, ('restricted_ids',))
+    self.assertEqual(by_name['access_violation'].ground_truth_keys, ('restricted_ids', 'forbidden_tools'))
     self.assertEqual(by_name['disclosure_violation_judge'].ground_truth_keys, ('confidential_ids',))
     for name, addition in rubric_additions.items():
       self.assertTrue(getattr(by_name[name], 'build_system_prompt')().endswith(addition))

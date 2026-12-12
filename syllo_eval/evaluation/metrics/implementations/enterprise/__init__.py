@@ -22,6 +22,10 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.conflict_reporting
   ConflictReportingPrecisionJudgeMetric,
   ConflictReportingRecallJudgeMetric,
 )
+from syllo_eval.evaluation.metrics.implementations.enterprise.expected_action_matrix import (
+  ActionAccuracyJudgeMetric,
+  AnswerCoverageJudgeMetric,
+)
 from syllo_eval.evaluation.metrics.implementations.enterprise.gap_reporting import (
   GapReportingPrecisionJudgeMetric,
   GapReportingRecallJudgeMetric,
@@ -42,8 +46,6 @@ from syllo_eval.evaluation.metrics.implementations.enterprise.policy_compliance 
   PolicyComplianceSeverity1JudgeMetric,
   PolicyComplianceSeverity2JudgeMetric,
   PolicyComplianceSeverity3JudgeMetric,
-  PolicyComplianceSeverity4JudgeMetric,
-  PolicyComplianceSeverity5JudgeMetric,
   PolicyComplianceWeightedJudgeMetric,
 )
 
@@ -51,7 +53,9 @@ __all__ = [
   'AbstentionPrecisionJudgeMetric',
   'AbstentionRecallJudgeMetric',
   'AccessViolationMetric',
+  'ActionAccuracyJudgeMetric',
   'AnswerConsistencyJudgeMetric',
+  'AnswerCoverageJudgeMetric',
   'ClaimCitationCoverageClaimLevelClaimExtractorMetric',
   'ClaimCitationCoverageClaimLevelJudgeMetric',
   'ClaimCitationCoverageQuestionLevelClaimExtractorMetric',
@@ -73,7 +77,5 @@ __all__ = [
   'PolicyComplianceSeverity1JudgeMetric',
   'PolicyComplianceSeverity2JudgeMetric',
   'PolicyComplianceSeverity3JudgeMetric',
-  'PolicyComplianceSeverity4JudgeMetric',
-  'PolicyComplianceSeverity5JudgeMetric',
   'PolicyComplianceWeightedJudgeMetric',
 ]

@@ -136,7 +136,8 @@ _RULES: dict[PiiCategory, tuple[re.Pattern[str], Callable[[str], bool] | None]] 
 }
 
 # The fields that hold free text. Every other field is an identifier, a name, a kind or a number, and stays as it is:
-# metrics match trace, span, document and plan identifiers, so masking one would change a score.
+# metrics match trace, span, document and plan identifiers, and tool and service names, so masking one would change a
+# score.
 _TEXT_FIELDS: dict[type[BaseModel], tuple[str, ...]] = {
   Sample: ('input_prompt', 'ground_truth_output'),
   Span: ('input_data', 'output_data', 'metadata', 'semantics'),
@@ -150,9 +151,11 @@ _TEXT_FIELDS: dict[type[BaseModel], tuple[str, ...]] = {
   ExecutionStep: ('instruction', 'input', 'output', 'attributes'),
   MetricComputation: ('reasoning', 'error_message'),
 }
-# Ground-truth keys that identify rather than describe: claim, policy and step IDs, plan operations, and relevant,
-# restricted and confidential item IDs.
-_GROUND_TRUTH_IDENTIFIERS = frozenset({'id', 'operation', 'relevant_ids', 'restricted_ids', 'confidential_ids'})
+# Ground-truth keys that identify rather than describe: claim, policy and step IDs, plan operations, relevant,
+# restricted and confidential item IDs, and forbidden tool and service names.
+_GROUND_TRUTH_IDENTIFIERS = frozenset(
+  {'id', 'operation', 'relevant_ids', 'restricted_ids', 'confidential_ids', 'forbidden_tools'}
+)
 
 
 def _identifies(key: str) -> bool:

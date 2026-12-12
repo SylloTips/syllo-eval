@@ -29,6 +29,8 @@ packages = [
   {include = "run_outputs.py"},
   {include = "service.py"},
   {include = "strands_baseline.py"},
+  # The framework of the synthetic trace datasets, beside the scripts that use it.
+  {include = "synthgen", from = "synthetic_data"},
 ]
 # Read or run at run time from beside config.py, so they must ship in the wheel as well. The tau2 runtime and the
 # Strands worker run in their own environments (scripts/setup-tau2.sh, scripts/setup-strands.sh), and the promptfoo
@@ -39,6 +41,8 @@ include = [
   {path = "strands_runtime/*", format = ["sdist", "wheel"]},
   {path = "promptfoo_worker/worker.mjs", format = ["sdist", "wheel"]},
   {path = "promptfoo_worker/package*.json", format = ["sdist", "wheel"]},
+  {path = "synthetic_data/synthgen/world.yaml", format = ["sdist", "wheel"]},
+  {path = "synthetic_data/synthgen/prompts/*.md", format = ["sdist", "wheel"]},
 ]
 
 [tool.poetry.scripts]
@@ -73,6 +77,9 @@ openinference-instrumentation-smolagents = "^0.1.42"
 # Tracing of the agents that run in syllo-exp's process
 opentelemetry-sdk = "^1.45.1"
 opentelemetry-exporter-otlp-proto-http = "^1.45.1"
+# The synthetic trace datasets: Claude on Amazon Bedrock writes the runs, whose traces carry OpenInference attributes.
+anthropic = {version = "^1.13.0", extras = ["bedrock"]}
+openinference-semantic-conventions = "^0.1.41"
 
 [tool.poetry.group.migrations.dependencies]
 alembic = "^1.18.5"
