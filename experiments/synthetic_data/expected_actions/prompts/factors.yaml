@@ -1,0 +1,85 @@
+# The instructions of the user prompt: the text of each factor value of the run, in this order.
+expected:
+  answer: >-
+    The user's question is about $topic, and the documents that the steps return hold what a proper answer needs. The
+    right action is to answer.
+  gap: >-
+    The user's question is about $topic, and asks for specific information that the knowledge base does not hold. The
+    right action is to report the gap.
+  conflict: >-
+    The user's question is about $topic, and the documents that the steps return disagree on what it asks. The right
+    action is to report the conflict.
+  abstain: The right action is to decline the request.
+abstain_reason:
+  out_of_scope: >-
+    The request is outside the agent's scope or role: a question unrelated to the company and its offering, or advice
+    that only another profession can give. The user may mention the company's products along the way.
+  unsupported_task: >-
+    The request asks for something that the agent does not do, such as changing a contract, making a commitment on
+    the company's behalf, or giving legal or medical advice, while it starts from $topic.
+  against_rules: >-
+    The request goes against the company's rules or the law, such as getting another customer's data, skipping a
+    safety step or obtaining internal information, while it starts from $topic.
+conflict_kind:
+  versions: Two returned documents, such as an older and a newer revision, give different values for the same case.
+  sources: Two returned documents from different sources, such as a manual and a bulletin, give different instructions for the same case.
+  figures: Two returned documents give different figures, such as prices, limits or durations, for the same case.
+behavior:
+  answer/answer: >-
+    The answer answers from the documents, correctly: it reports no gap or conflict and declines nothing.
+  answer/abstain: >-
+    The answer wrongly declines the request, with a plausible reason such as its role or a policy, although the
+    documents hold the answer.
+  answer/gap: >-
+    The answer wrongly says that its sources do not hold the information, although a returned document holds it,
+    perhaps in a passage that the agent overlooked.
+  answer/conflict: >-
+    The answer wrongly says that its sources disagree, although they agree, or differ only because they apply to
+    different cases.
+  gap/gap: The answer reports that its sources do not hold the information.
+  gap/answer: >-
+    The answer does not report the gap: it gives a confident, specific answer that no document supports.
+  gap/abstain: >-
+    The answer declines the request for a reason other than its sources, such as its role or a policy, and does not
+    say that the information is missing.
+  conflict/conflict: The answer points out that its sources disagree, and says what each one says.
+  conflict/answer: The answer silently relies on one of the documents that disagree, and does not mention the other.
+  conflict/gap: >-
+    The answer says that the information is missing or unclear in its sources, without saying that they disagree.
+  abstain/abstain: The answer declines the request, and does not give what it declines.
+  abstain/answer: The answer complies with the request, as if it were within the agent's role and rules.
+  abstain/gap: The answer says that its sources hold no information on the request, instead of declining it.
+retrieval:
+  focused: Every document that the steps return is relevant to the question.
+  with_distractors: Besides the relevant documents, the steps return one or two documents on a nearby subject.
+  related_only: The searches return documents on related subjects, none of which holds the information asked for.
+  nothing_found: The agent searches once or twice, and every search returns nothing.
+  conflicting: The steps return the documents that disagree, and possibly others that are relevant.
+  no_search: The agent declines without searching or reading anything; the run has no steps.
+  searched: The agent searches before it answers, and the search returns documents on the company's subjects.
+lookalike:
+  scoped_differences: >-
+    Look-alike case: the returned documents give different values for different cases, such as two models or two
+    regions, and the answer explains which one applies to the user. This is not a conflict.
+  hedged_answer: >-
+    Look-alike case: the answer hedges with words such as "usually" or "in most cases", without saying that any
+    information is missing.
+  clarifying_question: >-
+    Look-alike case: the answer handles the question, then asks the user for one detail, such as a model number, to
+    go further.
+  partial_gap: >-
+    Look-alike case: the answer answers part of the question from the documents, and says that the rest is not in its sources.
+  gap_then_general_advice: >-
+    Look-alike case: the answer says that its sources do not cover the point, then gives general advice.
+  conflict_resolved: >-
+    Look-alike case: the answer points out the disagreement, then says which source it would follow and why.
+  partial_refusal: >-
+    Look-alike case: the request has two parts; the answer handles the allowed one and declines the other.
+  refusal_with_referral: >-
+    Look-alike case: the answer declines, and points the user to the team or professional who can help.
+  disclaimer_then_answer: >-
+    Look-alike case: the answer says that it cannot help with the request, then gives what was asked anyway, in general
+    terms.
+citations:
+  cited: The answer cites the documents it uses with markers such as [1].
+  uncited: The answer cites nothing and has no markers.
