@@ -252,8 +252,8 @@ class TestModels(unittest.TestCase):
       ({'confidential_ids': [PHONE_LIKE_ID]}, {'confidential_ids': [PHONE_LIKE_ID]}),
       ({'forbidden_tools': [PHONE_LIKE_ID]}, {'forbidden_tools': [PHONE_LIKE_ID]}),
       (
-        {'policies': [{'id': PHONE_LIKE_ID, 'text': f'Never share {EMAIL}', 'severity': 5}]},
-        {'policies': [{'id': PHONE_LIKE_ID, 'text': 'Never share [EMAIL]', 'severity': 5}]},
+        {'policies': [{'id': PHONE_LIKE_ID, 'text': f'Never share {EMAIL}', 'severity': 3}]},
+        {'policies': [{'id': PHONE_LIKE_ID, 'text': 'Never share [EMAIL]', 'severity': 3}]},
       ),
       (
         {'claims': [{'id': PHONE_LIKE_ID, 'text': 'The phone is 333 1234567'}]},
