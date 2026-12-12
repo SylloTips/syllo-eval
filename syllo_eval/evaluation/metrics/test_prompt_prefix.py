@@ -79,7 +79,13 @@ class PromptPrefixTest(unittest.IsolatedAsyncioTestCase):
     self.assert_fixed_text_first(*judge.requests[1:])
 
     # The conflict reporting calls of two answers: each answer's detection, then its check of the context.
-    actions = {'reasoning': 'r', 'reports_conflict': True, 'reports_gap': False, 'abstains': False}
+    actions = {
+      'reasoning': 'r',
+      'reports_conflict': True,
+      'reports_gap': False,
+      'abstains': False,
+      'answers_question': True,
+    }
     check = {'reasoning': 'r', 'conflicting_items': [1, 2]}
     judge = Judge(actions, check, actions, check)
     metric = ConflictReportingPrecisionContextJudgeMetric(judge_client=judge)
