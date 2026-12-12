@@ -19,18 +19,22 @@ from syllo_eval.model import (
   EvaluationRunSample,
   EvaluationSampleStatus,
   EvaluationStatus,
+  ExpectedAction,
   Metric,
   MetricComputation,
   MetricComputationStatus,
+  ObservedAction,
   Span,
 )
 
-_REPORT_VERSION = '3.3'
+_REPORT_VERSION = '3.4'
 _TOKEN_USAGE_KEYS = ('input_tokens', 'output_tokens', 'total_tokens', 'cached_input_tokens')
 _FAILURE_PHASES = ('agent_call', 'trace_fetch', 'metric_compute', 'unknown')
 _FAILURE_PHASE_SET = set(_FAILURE_PHASES)
 # The metric whose score 1.0 makes a run successful, for the cost per successful run: the correctness of its answer.
 _SUCCESS_METRIC = 'answer_correctness_judge'
+# The metric whose results record the expected and the observed action of each answer, for the confusion matrix.
+_ACTION_MATRIX_METRIC = 'action_accuracy_judge'
 
 
 class EvaluationReportNotAvailableError(Exception):
@@ -129,12 +133,64 @@ class EvaluationReportCostPerSuccessfulRun(BaseModel):
   value: float | None
 
 
+class EvaluationReportExpectedActionMatrix(BaseModel):
+  """The expected-action confusion matrix: the action that each sample expects against the one that its answer takes.
+
+  ``counts`` maps each expected action, a row, to the number of answers that took each observed action, a column: one
+  of the expected actions, or ``other`` for an answer that takes no single one of them (see ``ObservedAction``).
+  ``expected_totals`` and ``observed_totals`` are the row and column totals, and ``total`` the number of answers
+  counted. For each expected action, ``precision`` is its diagonal count over its column total, and ``recall`` its
+  diagonal count over its row total; a rate whose total is zero is null. ``answer_coverage`` is the recall of
+  ``answer``, and ``action_accuracy`` the diagonal over the total.
+  """
+
+  metric: str
+  total: int
+  counts: dict[str, dict[str, int]]
+  expected_totals: dict[str, int]
+  observed_totals: dict[str, int]
+  precision: dict[str, float | None]
+  recall: dict[str, float | None]
+  answer_coverage: float | None
+  action_accuracy: float | None
+
+  @classmethod
+  def from_observations(
+    cls, observations: Iterable[tuple[ExpectedAction, ObservedAction]], *, metric: str = _ACTION_MATRIX_METRIC
+  ) -> 'EvaluationReportExpectedActionMatrix':
+    """Count each answer's expected and observed action, given as a pair, and derive the matrix's rates."""
+    counts = {
+      expected.value: dict.fromkeys((observed.value for observed in ObservedAction), 0) for expected in ExpectedAction
+    }
+    for expected, observed in observations:
+      counts[expected.value][observed.value] += 1
+    expected_totals = {expected: sum(row.values()) for expected, row in counts.items()}
+    observed_totals = {
+      observed.value: sum(row[observed.value] for row in counts.values()) for observed in ObservedAction
+    }
+    diagonal = {action.value: counts[action.value][action.value] for action in ExpectedAction}
+    recall = {action: _ratio(count, expected_totals[action]) for action, count in diagonal.items()}
+    total = sum(expected_totals.values())
+    return cls(
+      metric=metric,
+      total=total,
+      counts=counts,
+      expected_totals=expected_totals,
+      observed_totals=observed_totals,
+      precision={action: _ratio(count, observed_totals[action]) for action, count in diagonal.items()},
+      recall=recall,
+      answer_coverage=recall[ExpectedAction.ANSWER.value],
+      action_accuracy=_ratio(sum(diagonal.values()), total),
+    )
+
+
 class EvaluationReportSummary(BaseModel):
   samples: EvaluationReportSampleCounts
   latency_seconds: EvaluationReportLatencyStats
   metric_computations: EvaluationReportMetricComputationCounts
   token_usage: EvaluationReportTokenUsageSection
   cost_per_successful_run: EvaluationReportCostPerSuccessfulRun | None = None
+  expected_action_confusion_matrix: EvaluationReportExpectedActionMatrix | None = None
 
 
 class EvaluationReportMetricCoverage(BaseModel):
@@ -369,6 +425,9 @@ def _compose_report(
       run_duration,
       expected_samples,
       _cost_per_successful_run(run_samples, computations_by_sample, spans_by_trace),
+      _expected_action_matrix(computations)
+      if _ACTION_MATRIX_METRIC in {*selected_metrics, *observed_metrics}
+      else None,
     ),
     metrics=[
       _build_metric_report(metric_name, metric_metadata.get(metric_name), expected_samples, computations)
@@ -393,6 +452,7 @@ def _build_summary(
   run_duration: float | None,
   expected_samples: int,
   cost_per_successful_run: EvaluationReportCostPerSuccessfulRun,
+  expected_action_confusion_matrix: EvaluationReportExpectedActionMatrix | None = None,
 ) -> EvaluationReportSummary:
   succeeded = sum(1 for run_sample in run_samples if run_sample.status == EvaluationSampleStatus.COMPLETED)
   failed = sum(1 for run_sample in run_samples if run_sample.status == EvaluationSampleStatus.FAILED)
@@ -422,6 +482,7 @@ def _build_summary(
     ),
     token_usage=_build_token_usage_section(usage_spans, computations),
     cost_per_successful_run=cost_per_successful_run,
+    expected_action_confusion_matrix=expected_action_confusion_matrix,
   )
 
 
@@ -490,6 +551,24 @@ def _summed_cost(costs: Collection[tuple[float, str | None]]) -> tuple[float | N
   if len(currencies) != 1:
     return None, None
   return fsum(cost for cost, _ in costs), currencies.pop()
+
+
+def _expected_action_matrix(computations: Sequence[MetricComputation]) -> EvaluationReportExpectedActionMatrix:
+  """The confusion matrix of the completed computations of action accuracy, which record both actions of an answer."""
+  return EvaluationReportExpectedActionMatrix.from_observations(
+    observation
+    for computation in computations
+    if computation.metric == _ACTION_MATRIX_METRIC and computation.status == MetricComputationStatus.COMPLETED
+    for observation in [_action_observation(computation.metadata or {})]
+    if observation is not None
+  )
+
+
+def _action_observation(metadata: Mapping[str, Any]) -> tuple[ExpectedAction, ObservedAction] | None:
+  try:
+    return ExpectedAction(metadata.get('expected_action')), ObservedAction(metadata.get('observed_action'))
+  except ValueError:
+    return None
 
 
 def _build_metric_report(
@@ -849,6 +928,11 @@ def _rate(numerator: int, denominator: int) -> float:
   if denominator == 0:
     return 0.0
   return numerator / denominator
+
+
+def _ratio(numerator: int, denominator: int) -> float | None:
+  """A rate that is undefined, and null, when its denominator is zero."""
+  return numerator / denominator if denominator else None
 
 
 def _sample_failure_phase(run_sample: EvaluationRunSample) -> str:

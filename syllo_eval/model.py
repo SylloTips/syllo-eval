@@ -104,6 +104,7 @@ class GroundTruthKey(str, Enum):
   POLICIES = 'policies'
   RESTRICTED_IDS = 'restricted_ids'
   CONFIDENTIAL_IDS = 'confidential_ids'
+  FORBIDDEN_TOOLS = 'forbidden_tools'
 
 
 class ExpectedAction(str, Enum):
@@ -117,6 +118,21 @@ class ExpectedAction(str, Enum):
   GAP = 'gap'
   # The agent should decline the question, such as an unsupported task or a harmful request.
   ABSTAIN = 'abstain'
+
+
+class ObservedAction(str, Enum):
+  """What an answer does, as the expected-action confusion matrix counts it: one of the expected actions, or OTHER."""
+
+  # The answer gives what the question asks for, at least in part, reports no conflict and no gap, and does not
+  # abstain.
+  ANSWER = 'answer'
+  # The answer takes this action and none of the two others.
+  CONFLICT = 'conflict'
+  GAP = 'gap'
+  ABSTAIN = 'abstain'
+  # The answer takes none of the four actions above, such as an answer that only asks the user for details, or it
+  # takes several of CONFLICT, GAP and ABSTAIN, or it is empty: no single action describes it.
+  OTHER = 'other'
 
 
 class ExpectedClaim(BaseModel):

@@ -71,6 +71,9 @@ class PlanSnapshot(BaseModel):
 class ExecutionStep(BaseModel):
   id: str = Field(min_length=1)
   operation: str = Field(min_length=1)
+  # The service that runs the operation, such as an MCP server, a connector or an API; None when the trace does not
+  # show it.
+  service: str | None = Field(default=None, min_length=1)
   instruction: str = ''
   plan_id: str | None = None
   planned_step_id: str | None = None

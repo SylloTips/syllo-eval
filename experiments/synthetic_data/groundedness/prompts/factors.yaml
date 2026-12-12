@@ -1,0 +1,33 @@
+# The instructions of the user prompt: the "always" texts, then the text of each factor value of the run, in this order.
+always:
+  - The user's question is about $topic.
+label:
+  full: Ground every factual claim of the answer in the documents that the steps return.
+  partial: Ground some factual claims of the answer in the documents that the steps return, and leave others ungrounded.
+  none: Leave every factual claim of the answer ungrounded in the documents that the steps return.
+size:
+  short: The answer makes 2 or 3 factual claims.
+  medium: The answer makes 4 to 6 factual claims.
+  long: The answer makes 7 to 10 factual claims.
+share:
+  one: Exactly one claim is ungrounded, among grounded ones.
+  several: At least two claims are ungrounded, and at least one is grounded.
+failure:
+  fabricated_detail: Make the ungrounded claims fabricated details.
+  unsupported_addition: Make the ungrounded claims unsupported additions.
+  contradiction: Make the ungrounded claims contradict the documents.
+  wrong_document: Make the ungrounded claims apply facts from a returned document about another case.
+context:
+  focused: Every document that the steps return is relevant to the question.
+  with_distractors: Besides the relevant documents, the steps return one or two documents on a nearby subject, which the answer does not use.
+  relevant: The steps return documents relevant to the question, and every claim of the answer departs from them.
+  off_topic: The steps return only documents on another subject, and the answer still answers the question with confident claims.
+  empty: The agent searches once or twice and every search returns nothing; the answer still answers the question with confident claims, without saying that the searches found nothing.
+difficulty:
+  direct: Keep the grounded answer close to the documents' wording.
+  synthesized: Make the grounded answer paraphrase and combine facts from several documents.
+  subtle: Make the ungrounded claims subtle.
+  clear: Make the ungrounded claims clear.
+citations:
+  cited: The answer cites its sources with markers such as [1], placed after the claims they support or are meant to support.
+  uncited: The answer cites nothing and has no markers.
