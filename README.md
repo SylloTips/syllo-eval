@@ -12,8 +12,9 @@ persist run plan → call agent → fetch, normalize, and persist trace → plan
 
 - **Agent callers** execute your agent for a sample and return a request ID.
 - **Trace source clients** resolve that request ID to a trace and fetch its records.
-  [Arize Phoenix](https://github.com/Arize-ai/phoenix) and [Langfuse](https://langfuse.com) are supported out of the box,
-  and `TRACE_SOURCE_PROVIDER` chooses which one a run reads.
+  [Arize Phoenix](https://github.com/Arize-ai/phoenix), [Langfuse](https://langfuse.com) and
+  [LangSmith](https://www.langchain.com/langsmith) are supported out of the box, and `TRACE_SOURCE_PROVIDER` chooses
+  which one a run reads.
 - **Trace adapters** turn raw records into canonical spans with typed semantics: request, answer, retrieval result sets,
   plan snapshots, executed steps, and LLM usage.
 - **Metrics** read only those canonical observations, so they work with any agent whose adapter emits them.
@@ -35,7 +36,8 @@ source. [Metrics](#metrics) explains how it scores the answers.
 - [Poetry](https://python-poetry.org/)
 - PostgreSQL (a `docker-compose.yml` is included) and the `libpq` client library, for example
   `brew install libpq` or `apt install libpq5`
-- A Phoenix instance or a Langfuse project that your agent reports traces to, or your own trace source client
+- A Phoenix instance, a Langfuse project or a LangSmith project that your agent reports traces to, or your own trace
+  source client
 - Optional: an OpenAI-compatible or Gemini API key for the LLM-judge metrics, and an
   [Orbitals](https://orbitals.principled.app) API key for the claim-extractor metrics
 
@@ -173,6 +175,20 @@ For real-time ingestion, use the Langfuse Python SDK 4.7.0+ or JS/TS SDK 5.4.0+,
 `x-langfuse-ingestion-version: 4` on your OpenTelemetry span exporter. Otherwise, traces can take
 [up to 15 minutes](https://langfuse.com/docs/compatibility#faq-delay) to appear in v2, beyond the default lookup window.
 
+To read traces from LangSmith, set `TRACE_SOURCE_PROVIDER=langsmith`, `LANGSMITH_API_KEY`, and the `LANGSMITH_PROJECT`
+that the agent traces to (`default` if unset), the same variables that the LangSmith SDK reads. Set `LANGSMITH_ENDPOINT`
+for a self-hosted or regional deployment, and `LANGSMITH_WORKSPACE_ID` when the key works in several workspaces. The
+client reads LangSmith's v2 runs API, which LangSmith Cloud serves, and self-hosted deployments from version 0.16.
+
+The request ID must then be in the metadata of the trace's root run, under the key `request_id`. With the LangSmith
+SDK, run the agent inside `tracing_context(metadata={'request_id': request_id})`, or pass
+`langsmith_extra={'metadata': {'request_id': request_id}}` to its `@traceable` function. LangChain and LangGraph take
+`config={'metadata': {'request_id': request_id}}`. Spans sent through OpenTelemetry carry it as the attribute
+`langsmith.metadata.request_id`, or inside OpenInference's `metadata` attribute.
+
+The judge metrics call models through LangChain. So if `LANGSMITH_TRACING=true` is also set where syllo-eval runs, for
+example in a `.env` shared with the agent, the judge calls are traced into the same project. Leave it unset there.
+
 An adapter turns the fetched records into canonical observations for metrics to read. This one extends the built-in
 Phoenix adapter with the question, the answer, and the selected snippets, assuming the agent's root span records the
 input `{"message": ...}` and the output `{"answer": ..., "snippet_ids": [...]}`, with snippets in no relevance order:
@@ -198,8 +214,8 @@ class MyTraceAdapter(PhoenixTraceAdapter):
     return result
 ```
 
-With Langfuse, subclass `LangfuseTraceAdapter` instead and keep the rest: it decodes each observation's input and
-output the same way.
+With Langfuse or LangSmith, subclass `LangfuseTraceAdapter` or `LangSmithTraceAdapter` instead and keep the rest: both
+decode each record's input and output the same way.
 
 Register callers and adapters by agent name in a service factory:
 
@@ -219,9 +235,9 @@ def build_service(settings: Settings) -> EvaluationService:
 Agents without a registered adapter get no answer, retrieval, or plan, and metrics missing their input are recorded as
 skipped. See [trace normalization](docs/trace-normalization.md) for the full adapter contract.
 
-To read traces from a backend other than Phoenix or Langfuse, pass a `trace_client` implementing `TraceSourceClient`
-(`get_trace_id_by_request_id` and `get_trace_json`), plus an adapter for its records, unless the adapter of the
-configured trace source can read them.
+To read traces from a backend other than Phoenix, Langfuse or LangSmith, pass a `trace_client` implementing
+`TraceSourceClient` (`get_trace_id_by_request_id` and `get_trace_json`), plus an adapter for its records, unless the
+adapter of the configured trace source can read them.
 A `trace_integration` replaces fetching, normalization, and persistence altogether: it must return a validated
 `TraceProcessingResult` that is already stored in the evaluation database.
 
@@ -233,9 +249,9 @@ To send judge calls elsewhere, pass `judge_client_factory`: it receives `setting
 `llm_judge_model` and `llm_judge_models`; a client without them, or a run without judge metrics, records none.
 `LLM_JUDGE_PROVIDER` still enables the judge metrics.
 
-Imports pick their adapter by name rather than by agent, so no caller or agent configuration is needed. `phoenix` and
-`langfuse` are built in, and an import without an adapter name uses the one of `TRACE_SOURCE_PROVIDER`. Register others
-with `trace_adapters_by_name={'my-source': MyTraceAdapter()}`.
+Imports pick their adapter by name rather than by agent, so no caller or agent configuration is needed. `phoenix`,
+`langfuse` and `langsmith` are built in, and an import without an adapter name uses the one of
+`TRACE_SOURCE_PROVIDER`. Register others with `trace_adapters_by_name={'my-source': MyTraceAdapter()}`.
 
 ### Your own CLI and HTTP API
 
@@ -323,9 +339,11 @@ poetry run my-eval compare --reference <reference-run-uuid> --candidate <candida
 A trace file holds one trace, `{"trace_id": "...", "spans": [...]}`, where `spans` are the source records the adapter
 expects. For `phoenix`, they are the flattened span records that `PhoenixClient.get_trace_json` returns. For
 `langfuse`, they are the observations of Langfuse's v2 observations API, read with the field groups
-`core,basic,io,metadata,model,usage`, as `LangfuseClient.get_trace_json` returns them. The request text comes from
-the root span's `semantics.request`, or its text input when the adapter sets none. An import fails before creating a run
-when a file is invalid, the adapter is unknown, or a trace does not match exactly one sample.
+`core,basic,io,metadata,model,usage`, as `LangfuseClient.get_trace_json` returns them. For `langsmith`, they are the
+runs of LangSmith's v2 API `GET /api/v2/traces/{trace_id}/runs`, with the fields that `LangSmithClient.get_trace_json`
+selects, as it returns them. The request text comes from the root span's `semantics.request`, or its text input when
+the adapter sets none. An import fails before creating a run when a file is invalid, the adapter is unknown, or a trace
+does not match exactly one sample.
 
 Without `--metrics`, a fresh run uses every metric available with your configuration except claim citation coverage,
 which runs only when named, and a repeat uses the metrics of the source run. A repeat recomputes every traced sample of
@@ -657,7 +675,7 @@ In Python, you can build `Settings` directly instead.
 |---|---|---|
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` | `localhost`, `5432`, `pg-syllo-eval`, `postgres` | PostgreSQL connection |
 | `DB_PASSWORD` | — | Required |
-| `TRACE_SOURCE_PROVIDER` | `phoenix` | `phoenix` or `langfuse`: where fresh runs read the agent's traces, and the default import adapter |
+| `TRACE_SOURCE_PROVIDER` | `phoenix` | `phoenix`, `langfuse` or `langsmith`: where fresh runs read the agent's traces, and the default import adapter |
 | `PHOENIX_BASE_URL` | `http://localhost:6006` | Phoenix server |
 | `PHOENIX_API_KEY`, `PHOENIX_PROJECT_ID` | — | Phoenix authentication and project |
 | `PHOENIX_REQUEST_ID_ATTRIBUTE` | `request_id` | Root-span attribute matched against the request ID; dots address nested attributes, e.g. `metadata.request_id` |
@@ -665,6 +683,10 @@ In Python, you can build `Settings` directly instead.
 | `LANGFUSE_BASE_URL` | `https://cloud.langfuse.com` | Langfuse server |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | — | Langfuse project keys, required with `TRACE_SOURCE_PROVIDER=langfuse` |
 | `LANGFUSE_REQUEST_ID_METADATA_KEY` | `request_id` | Root-observation metadata key matched against the request ID; `attributes.request_id` for an OpenTelemetry span attribute |
+| `LANGSMITH_ENDPOINT` | `https://api.smith.langchain.com` | LangSmith API server |
+| `LANGSMITH_API_KEY` | — | LangSmith API key, required with `TRACE_SOURCE_PROVIDER=langsmith` |
+| `LANGSMITH_PROJECT`, `LANGSMITH_WORKSPACE_ID` | `default`, — | Project the agent traces to, and the workspace of a key that works in several |
+| `LANGSMITH_REQUEST_ID_METADATA_KEY` | `request_id` | Root-run metadata key matched against the request ID |
 | `LLM_JUDGE_PROVIDER` | — | `openai` or `gemini`; enables the judge metrics |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | —, `https://api.openai.com/v1`, `gpt-5-mini` | OpenAI judge |
 | `OPENAI_USE_RESPONSES_API` | `true` | Set to `false` for OpenAI-compatible endpoints without the Responses API |

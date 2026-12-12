@@ -15,10 +15,11 @@ EvaluationService(
 )
 ```
 
-- Imports select an adapter by name from `trace_adapters_by_name`, plus the built-in `phoenix` and `langfuse`; without a
-  name, they use the adapter of `TRACE_SOURCE_PROVIDER`. The file's `spans` reach `normalize` unchanged.
-- Unregistered agents use the adapter of the trace source, `PhoenixTraceAdapter` or `LangfuseTraceAdapter`. Both decode
-  telemetry and status but infer no agent-specific semantics.
+- Imports select an adapter by name from `trace_adapters_by_name`, plus the built-in `phoenix`, `langfuse` and
+  `langsmith`; without a name, they use the adapter of `TRACE_SOURCE_PROVIDER`. The file's `spans` reach `normalize`
+  unchanged.
+- Unregistered agents use the adapter of the trace source: `PhoenixTraceAdapter`, `LangfuseTraceAdapter` or
+  `LangSmithTraceAdapter`. Each decodes telemetry and status but infers no agent-specific semantics.
 - The processor strips NUL characters and replaces lone surrogates with `?` in every string, since PostgreSQL cannot
   store them, before validation. A trace whose keys collide after this is rejected rather than losing entries.
 - With personal-data masking on, the processor masks the free text of the validated bundle before persisting it.
@@ -46,6 +47,29 @@ own, so the trace runs from its earliest observation start to its latest observa
   `output`, as Langfuse's dashboards do, so both totals include their cached and reasoning tokens. Its cost is the
   `total` of `costDetails`, in USD. When Langfuse knows no price for the model, that total is absent and the cost is
   missing, although `totalCost` reads 0.
+
+### LangSmith runs
+
+`LangSmithTraceAdapter` reads the runs of LangSmith's v2 API. The trace's start and end times are the earliest start
+and the latest end of its runs.
+
+- A run's parent is the last of its `parent_run_ids`, which list its ancestors from the trace root down.
+- The run type, in lower case, sets the span type, except that `retriever` becomes `retrieval`. A root `chain` run, or
+  a root run without a type, becomes `agent_root`.
+- `SUCCESS` becomes `success` and `ERROR` becomes `error`. `INTERRUPTED` and `CANCELLED` also become `error`, since the
+  run did not complete, and keep their status in the `langsmith.status` metadata key. A run's error message goes to the
+  `langsmith.error` metadata key.
+- The LangSmith SDK stores a return value that is not an object as `{"output": value}`, and LangChain an input that is
+  not an object as `{"input": value}`. The adapter removes such a wrapper and decodes JSON text inside it. Other
+  inputs and outputs, such as the arguments of a traced function by name, stay as they are.
+- A run without an end time has not finished, and is rejected. A time without an offset is UTC, as the LangSmith SDK
+  reads it.
+- An `llm` span's usage takes LangSmith's prompt, completion and total tokens; the prompt tokens include those read from
+  the cache. Cached and reasoning tokens come from the `cache_read` and `reasoning` token details, and the model and
+  provider from the `ls_model_name` and `ls_provider` metadata keys. Its cost is `total_cost`, in USD.
+- Token counts that are all 0 count as not reported, since a call always reads some input. A cost of 0 counts as
+  missing unless LangSmith priced the call, with `price_model_id` set: without a price, 0 may only mean that none is
+  known. A cost that LangSmith records on a run of another type, such as a tool, is not counted.
 
 ## Observations
 
@@ -116,5 +140,12 @@ lookup that finds nothing, since Langfuse stores spans a few seconds after it re
 while a parent is missing, as the Phoenix client does, but ignores the parent of a root observation, which Langfuse
 never receives.
 
-Both clients look only at root spans that started within `request_id_lookup_time_window_seconds` (600 by default)
+With `TRACE_SOURCE_PROVIDER=langsmith`, the LangSmith client first looks up the ID of `LangSmithSettings.project`, since
+LangSmith's v2 API names projects by ID only. It resolves the request ID to the trace whose root run holds it in its
+metadata, under `LangSmithSettings.request_id_metadata_key` (`request_id` by default), and retries a lookup that finds
+nothing, as the Langfuse client does. The LangSmith SDK sends a run when it starts and again when it ends, so the client
+fetches a trace again while a run is still pending or names a parent that LangSmith does not hold yet. The last fetch
+is returned as it is, and normalization rejects a run that is still unfinished or a parent that is still missing.
+
+All three clients look only at root spans that started within `request_id_lookup_time_window_seconds` (600 by default)
 before each lookup, so raise it for agents whose runs take longer.

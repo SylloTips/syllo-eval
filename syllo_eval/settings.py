@@ -106,11 +106,37 @@ class LangfuseSettings(EnvSettings):
   request_id_metadata_key: str = Field(default='request_id', min_length=1)
 
 
+class LangSmithSettings(EnvSettings):
+  """A LangSmith project; the LangSmith SDK reads the same variables, with the same defaults, so one environment serves
+  both."""
+
+  model_config = SettingsConfigDict(env_prefix='LANGSMITH_')
+
+  endpoint: str = Field(default='https://api.smith.langchain.com', min_length=1)
+  api_key: SecretStr | None = None
+  # The project whose traces are read, by name; LangSmith's v2 API reads it by ID, which the client looks up.
+  project: str = Field(default='default', min_length=1)
+  # Needed by an API key that reaches several workspaces.
+  workspace_id: str | None = None
+  timeout_seconds: float = Field(default=60.0, gt=0)
+  # Attempts per request that fails with a network error, a rate limit or a server error, and per trace fetch while
+  # a run is still pending or names a parent that LangSmith has not stored yet.
+  max_retries: int = Field(default=5, ge=1)
+  trace_fetch_initial_backoff_seconds: float = Field(default=5.0, gt=0)
+  trace_fetch_max_backoff_seconds: float = Field(default=30.0, gt=0)
+  request_id_lookup_max_attempts: int = Field(default=10, ge=1)
+  request_id_lookup_initial_backoff_seconds: float = Field(default=2.0, gt=0)
+  request_id_lookup_max_backoff_seconds: float = Field(default=30.0, gt=0)
+  request_id_lookup_time_window_seconds: float = Field(default=600.0, gt=0)
+  # Root-run metadata key holding the request ID.
+  request_id_metadata_key: str = Field(default='request_id', min_length=1)
+
+
 class TraceSourceSettings(EnvSettings):
   model_config = SettingsConfigDict(env_prefix='TRACE_SOURCE_')
 
   # Where fresh runs fetch traces from; its adapter also normalizes agents without one and imports without a name.
-  provider: Literal['phoenix', 'langfuse'] = 'phoenix'
+  provider: Literal['phoenix', 'langfuse', 'langsmith'] = 'phoenix'
 
   @field_validator('provider', mode='before')
   @classmethod
@@ -210,6 +236,7 @@ class Settings(EnvSettings):
   trace_source: TraceSourceSettings = Field(default_factory=TraceSourceSettings)
   phoenix: PhoenixSettings = Field(default_factory=PhoenixSettings)
   langfuse: LangfuseSettings = Field(default_factory=LangfuseSettings)
+  langsmith: LangSmithSettings = Field(default_factory=LangSmithSettings)
   llm_judge: LlmJudgeSettings = Field(default_factory=LlmJudgeSettings)
   orbitals: OrbitalsSettings = Field(default_factory=OrbitalsSettings)
   evaluation: EvaluationSettings = Field(default_factory=EvaluationSettings)
