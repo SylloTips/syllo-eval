@@ -314,6 +314,27 @@ rendered trace's size; a failed SC unit: its output budget and, for CP, its rank
     was v2.
   - It is compared with the built-in Answer and Plan Correctness, which record judge failures the same way.
 
+## Judge-model ablation
+
+Every framework's judge is Gemini 3.8 Flash. The judge-model ablation scores the same units again with an open-weight
+judge, Qwen4-35B-A3B (`judges.qwen4` in `configs/models.yaml`), to show how much each result depends on the judge:
+
+- **Model and server:** Unsloth's UD-IQ4_XS GGUF of Qwen4-35B-A3B, served by llama.cpp (b13265) on one RTX 4090
+  through its OpenAI-compatible API, one request at a time. The server's sampling defaults apply besides the
+  temperature: top-p 0.95 and top-k 20.
+- **Settings:** temperature 1, as for Gemini, and reasoning effort `high`. Qwen4's chat template takes the efforts
+  off, low, high and xhigh; Gemini runs at its own default thinking level. Reasoning tokens count as output.
+- **Requests:** each framework sends Qwen4 the requests it sends Gemini: the same prompts, schemas, output budgets and
+  output attempts, which differ by framework and metric. A request without an output budget, such as AC's and PC's,
+  runs to the model's own limit: 65,536 output tokens for Gemini, the rest of the context for Qwen4. Only the
+  transport changes: Syllo-eval's metrics ask for the schema as structured
+  output through the OpenAI API, and Strands formats its calls with its OpenAI model instead of its Gemini model.
+- **Context:** the server's context is 131,072 tokens, or 524,288 with its long profile. A prompt longer than the
+  context is refused before inference and the sample is scored again with the long profile, so no unit is skipped for
+  its length.
+- **Failures:** as for Gemini (Failures). An output that stops at the context's end without a valid judgment is an
+  invalid output.
+
 ## DeepEval baseline
 
 DeepEval 4.2.6, pinned in `pyproject.toml`, runs in test-case mode (`deepeval_baseline.py`): each unit becomes one

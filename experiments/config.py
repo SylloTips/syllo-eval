@@ -39,11 +39,13 @@ class JudgePrices(_ConfigModel):
 
 
 class JudgeConfig(_ConfigModel):
-  provider: Literal['gemini']
+  provider: Literal['gemini', 'openai']
   model: str = Field(min_length=1)
   label: str = Field(min_length=1)
   temperature: float = Field(ge=0.0)
   thinking_level: Literal['minimal', 'low', 'medium', 'high'] | None = None
+  base_url: str | None = None
+  reasoning_effort: str | None = None
   timeout_seconds: float = Field(gt=0)
   max_retries: int = Field(ge=1)
   output_attempts: int = Field(ge=1)
@@ -87,6 +89,7 @@ class ModelsConfig(_ConfigModel):
   agents: dict[str, ModelRef] = Field(min_length=1)
   customer_simulator: ModelRef
   judge: JudgeConfig
+  judges: dict[str, JudgeConfig] = Field(default_factory=dict)
   embedding: EmbeddingConfig
   claim_extractor: ClaimExtractorConfig
 

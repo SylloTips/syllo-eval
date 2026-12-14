@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from langchain_google_genai import ChatGoogleGenerativeAI
-from pydantic import BaseModel
+from langchain_openai import ChatOpenAI
+from pydantic import BaseModel, SecretStr
 
 from syllo_eval.evaluation.judge import LlmJudgeClient, LlmJudgeRequest, LlmJudgeResponse
 from syllo_eval.evaluation.judge.failures import JudgeFailureKind
@@ -32,8 +33,9 @@ from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judg
 )
 from syllo_eval.evaluation.plan_executor import sample_cache
 from syllo_eval.infrastructure import DatabaseManager
+from syllo_eval.infrastructure.llm_judge.base import LangChainLlmJudgeClient
 from syllo_eval.infrastructure.llm_judge.gemini import GeminiLlmJudgeClient
-from syllo_eval.settings import GeminiJudgeSettings
+from syllo_eval.settings import GeminiJudgeSettings, OpenAIJudgeSettings
 
 from ablation_metrics import (
   SEARCH_SPAN_TYPE,
@@ -47,6 +49,8 @@ from ablation_metrics import (
 )
 from config import Benchmark, JudgeConfig
 
+JudgeSettings = GeminiJudgeSettings | OpenAIJudgeSettings
+JudgeChatModel = ChatGoogleGenerativeAI | ChatOpenAI
 Arm = Literal['main', 'sc', 'wt']
 ARMS: tuple[Arm, ...] = ('main', 'sc', 'wt')
 # Failures that are outcomes of the judge: the unit counts as wrong (METHODOLOGY.md, Failures). Any other failed unit,
@@ -184,8 +188,22 @@ class StoredPrecisionJudgeClient:
     await self._inner.aclose()
 
 
-def build_chat_model(config: JudgeConfig, settings: GeminiJudgeSettings) -> ChatGoogleGenerativeAI:
+def judge_settings(config: JudgeConfig) -> JudgeSettings:
+  return OpenAIJudgeSettings() if config.provider == 'openai' else GeminiJudgeSettings()
+
+
+def build_chat_model(config: JudgeConfig, settings: JudgeSettings) -> JudgeChatModel:
   """The judge model of every framework: the API key comes from ``settings``, the rest from the experiment config."""
+  if config.provider == 'openai':
+    return ChatOpenAI(
+      model=config.model,
+      api_key=None if settings.api_key is None else SecretStr(settings.api_key),
+      base_url=config.base_url,
+      timeout=config.timeout_seconds,
+      max_retries=config.max_retries,
+      reasoning_effort=config.reasoning_effort,
+      use_responses_api=False,
+    )
   return ChatGoogleGenerativeAI(
     model=config.model,
     api_key=settings.api_key,
@@ -197,20 +215,40 @@ def build_chat_model(config: JudgeConfig, settings: GeminiJudgeSettings) -> Chat
   )
 
 
+async def close_chat_model(chat_model: JudgeChatModel) -> None:
+  if isinstance(chat_model, ChatOpenAI):
+    await chat_model.root_async_client.close()
+  else:
+    await chat_model.async_client.aclose()
+
+
 @asynccontextmanager
 async def open_judge_client(
-  config: JudgeConfig, settings: GeminiJudgeSettings, verdict_store: Path | None = None, repetition: int = 1
+  config: JudgeConfig, settings: JudgeSettings, verdict_store: Path | None = None, repetition: int = 1
 ) -> AsyncIterator[LlmJudgeClient]:
   """Yield the shared judge. ``settings`` supplies the API key; everything else comes from the experiment config.
   With ``verdict_store``, per-document contextual precision verdicts are reused across the runs of ``repetition``."""
   chat_model = build_chat_model(config, settings)
-  client = GeminiLlmJudgeClient(
-    settings.model_copy(
-      update={'model': config.model, 'max_retries': config.max_retries, 'output_attempts': config.output_attempts}
-    ),
-    max_concurrent_requests=config.max_concurrent_requests,
-    chat_model=chat_model,
-  )
+  client: LlmJudgeClient
+  if config.provider == 'openai':
+    client = LangChainLlmJudgeClient(
+      provider_name='openai',
+      model=config.model,
+      max_concurrent_requests=config.max_concurrent_requests,
+      chat_model=chat_model,
+      structured_output_method='json_schema',
+      max_tokens_option='max_tokens',
+      output_attempts=config.output_attempts,
+    )
+  else:
+    assert isinstance(settings, GeminiJudgeSettings)
+    client = GeminiLlmJudgeClient(
+      settings.model_copy(
+        update={'model': config.model, 'max_retries': config.max_retries, 'output_attempts': config.output_attempts}
+      ),
+      max_concurrent_requests=config.max_concurrent_requests,
+      chat_model=chat_model,
+    )
   judge: LlmJudgeClient = ConfiguredTemperatureJudgeClient(client, config.temperature)
   if verdict_store is not None:
     scope = f'{config.model_dump_json(include={"model", "temperature", "thinking_level"})}\0{repetition}'
@@ -221,7 +259,7 @@ async def open_judge_client(
     if isinstance(judge, StoredPrecisionJudgeClient):
       await judge.aclose()
     # The judge client leaves an injected chat model to its owner.
-    await chat_model.async_client.aclose()
+    await close_chat_model(chat_model)
 
 
 def judge_metrics(

@@ -33,7 +33,9 @@ os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
 sys.stdout = sys.stderr
 
 from google.genai import types  # noqa: E402
+from openai.types.chat import ChatCompletion  # noqa: E402
 from strands.models.gemini import GeminiModel  # noqa: E402
+from strands.models.openai import OpenAIModel  # noqa: E402
 from strands_evals.evaluators import CorrectnessEvaluator, GoalSuccessRateEvaluator  # noqa: E402
 from strands_evals.types.evaluation import EvaluationData  # noqa: E402
 
@@ -64,6 +66,12 @@ class _Models:
 
   async def generate_content_stream(self, **request: Any) -> AsyncIterator[types.GenerateContentResponse]:
     # Strands formats its request as JSON for Gemini's API: the model, the contents and the config.
+    return _chunks(types.GenerateContentResponse.model_validate(await self._judged(request)))
+
+  async def create(self, **request: Any) -> ChatCompletion:
+    return ChatCompletion.model_validate(await self._judged(request))
+
+  async def _judged(self, request: dict[str, Any]) -> dict[str, Any]:
     self._calls += 1
     key = (self._check_id, self._calls)
     future: Future[dict[str, Any]] = Future()
@@ -72,7 +80,8 @@ class _Models:
     reply = await asyncio.wrap_future(future)
     if 'error' in reply:
       raise JudgeCallError(reply['error'])
-    return _chunks(types.GenerateContentResponse.model_validate(reply['response']))
+    response: dict[str, Any] = reply['response']
+    return response
 
 
 async def _chunks(response: types.GenerateContentResponse) -> AsyncIterator[types.GenerateContentResponse]:
@@ -87,7 +96,11 @@ def _client(check_id: int) -> Any:
 def run_check(message: dict[str, Any]) -> None:
   check_id = message['id']
   try:
-    model = GeminiModel(client=_client(check_id), **message['model'])
+    if message.get('openai'):
+      client = SimpleNamespace(chat=SimpleNamespace(completions=_Models(check_id)))
+      model: Any = OpenAIModel(client=client, **message['model'])
+    else:
+      model = GeminiModel(client=_client(check_id), **message['model'])
     evaluator = EVALUATORS[message['evaluator']](model=model)
     outputs = evaluator.evaluate(EvaluationData[str, str].model_validate(message['case']))
   except Exception as error:

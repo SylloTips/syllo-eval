@@ -34,6 +34,7 @@ from langchain_core.messages import BaseMessage
 from langchain_core.outputs import ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from openevals.llm import create_async_llm_as_judge
 from openevals.prompts import (
   CORRECTNESS_PROMPT,
@@ -63,13 +64,12 @@ from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judg
 from syllo_eval.evaluation.metrics.implementations.rag.contextual_recall_judge import ContextualRecallJudgment
 from syllo_eval.infrastructure.llm_judge.gemini import _CACHE_TTL
 from syllo_eval.model import GroundTruth, MetricComputationStatus, Span
-from syllo_eval.settings import GeminiJudgeSettings
 
 from ablation_metrics import SEARCH_SPAN_TYPE, GoldClaimsContextualRecall
 from baseline_judge import NO_SYLLO_EVAL_JUDGE, BaselineJudge, node_text, recorded_judge_calls
 from benchmarks.orbitals_claims import CLAIMS_KEY as ORBITALS_CLAIMS_KEY
 from config import Benchmark, JudgeConfig
-from judge import VerdictStore, build_chat_model, shared_call
+from judge import JudgeChatModel, JudgeSettings, VerdictStore, build_chat_model, close_chat_model, shared_call
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ class OpenEvalsJudge(BaseChatModel):
 
   def __init__(
     self,
-    chat_model: ChatGoogleGenerativeAI,
+    chat_model: JudgeChatModel,
     *,
     temperature: float,
     max_concurrent_requests: int,
@@ -144,10 +144,10 @@ class OpenEvalsJudge(BaseChatModel):
 
     return RunnableLambda(judge)
 
-  async def _cached(self, messages: list[dict[str, Any]]) -> tuple[ChatGoogleGenerativeAI, list[dict[str, Any]]]:
+  async def _cached(self, messages: list[dict[str, Any]]) -> tuple[JudgeChatModel, list[dict[str, Any]]]:
     chat_model = self._judge.chat_model
     prefix = shared_prefix_of('', messages[0]['content'])
-    if prefix is None or prefix.requests < 2:
+    if prefix is None or prefix.requests < 2 or isinstance(chat_model, ChatOpenAI):
       return chat_model, messages
     async with prefix.cache_lock:
       if not prefix.cache_attempted:
@@ -415,7 +415,7 @@ def openevals_metrics(
 
 @asynccontextmanager
 async def open_openevals_judge(
-  config: JudgeConfig, settings: GeminiJudgeSettings, verdict_store: Path | None = None
+  config: JudgeConfig, settings: JudgeSettings, verdict_store: Path | None = None
 ) -> AsyncIterator[OpenEvalsJudge]:
   """Yield the shared judge as OpenEvals calls it: the model, temperature, concurrency and retries of ``config``.
   With ``verdict_store``, relevance verdicts are reused across runs, as the main arm reuses its CP verdicts."""
@@ -433,4 +433,4 @@ async def open_openevals_judge(
   finally:
     if verdicts is not None:
       verdicts.close()
-    await chat_model.async_client.aclose()
+    await close_chat_model(chat_model)

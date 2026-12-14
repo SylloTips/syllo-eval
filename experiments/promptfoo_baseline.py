@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ConfigDict, JsonValue
 from pydantic_settings import SettingsConfigDict
 
@@ -46,13 +46,13 @@ from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judg
 from syllo_eval.evaluation.metrics.implementations.rag.contextual_recall_judge import ContextualRecallJudgment
 from syllo_eval.infrastructure.exceptions import JudgeOutputError
 from syllo_eval.model import GroundTruth, MetricComputationStatus, Span
-from syllo_eval.settings import EnvSettings, GeminiJudgeSettings
+from syllo_eval.settings import EnvSettings
 
 from ablation_metrics import SEARCH_SPAN_TYPE, GoldClaimsContextualRecall
 from baseline_judge import NO_SYLLO_EVAL_JUDGE, PROVIDER, BaselineJudge, JudgeText, misaligned_result, node_text
 from benchmarks.orbitals_claims import CLAIMS_KEY as ORBITALS_CLAIMS_KEY
 from config import Benchmark, JudgeConfig
-from judge import VerdictStore, build_chat_model, shared_call
+from judge import JudgeChatModel, JudgeSettings, VerdictStore, build_chat_model, close_chat_model, shared_call
 from judge_worker import JudgeWorker, WorkerError, open_worker
 
 WORKER_DIR = Path(__file__).resolve().parent / 'promptfoo_worker'
@@ -192,7 +192,7 @@ class PromptfooJudge:
 
   def __init__(
     self,
-    chat_model: ChatGoogleGenerativeAI,
+    chat_model: JudgeChatModel,
     *,
     worker: PromptfooWorker,
     temperature: float,
@@ -202,7 +202,9 @@ class PromptfooJudge:
   ):
     # Promptfoo's Gemini provider sends system messages as the system instruction.
     self._judge = BaselineJudge(
-      chat_model.model_copy(update={'convert_system_message_to_human': False}),
+      chat_model
+      if isinstance(chat_model, ChatOpenAI)
+      else chat_model.model_copy(update={'convert_system_message_to_human': False}),
       temperature=temperature,
       max_concurrent_requests=max_concurrent_requests,
       max_attempts=max_attempts,
@@ -433,7 +435,7 @@ def promptfoo_metrics(
 
 @asynccontextmanager
 async def open_promptfoo_judge(
-  config: JudgeConfig, settings: GeminiJudgeSettings, verdict_store: Path | None = None
+  config: JudgeConfig, settings: JudgeSettings, verdict_store: Path | None = None
 ) -> AsyncIterator[PromptfooJudge]:
   """Yield the shared judge as promptfoo calls it, with a running worker: the model, temperature, concurrency and
   retries of ``config``, and the Node.js of ``PromptfooWorkerSettings``. With ``verdict_store``, relevance verdicts
@@ -455,4 +457,4 @@ async def open_promptfoo_judge(
   finally:
     if verdicts is not None:
       verdicts.close()
-    await chat_model.async_client.aclose()
+    await close_chat_model(chat_model)

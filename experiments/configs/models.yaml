@@ -42,6 +42,20 @@ judge:
     cached_input: 0.075
     output: 3.75
 
+judges:
+  qwen4:
+    provider: openai
+    model: qwen4-35b-a3b
+    label: Qwen4-35B-A3B
+    base_url: http://127.0.0.1:8091/v1
+    temperature: 1.0
+    reasoning_effort: high
+    timeout_seconds: 3600
+    max_retries: 1
+    output_attempts: 3
+    max_concurrent_requests: 1
+    output_token_limit: 65536
+
 # Embedding options for ERB and WixQA datasets. We rely on Cohere Embed 5 Fast in an Azure AI Foundry deployment.
 # In indexing, we embed each document with one vector. In search, also embed in the agents' search queries.
 embedding:

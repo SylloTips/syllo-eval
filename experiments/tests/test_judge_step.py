@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from argparse import Namespace
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, redirect_stdout
+from contextlib import asynccontextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -178,7 +178,7 @@ class JudgeCliTest(unittest.TestCase):
 
     output = io.StringIO()
     with (
-      patch.dict(os.environ, {'GOOGLE_API_KEY': 'test-key'}),
+      patch.dict(os.environ, {'GOOGLE_API_KEY': 'test-key', 'OPENAI_API_KEY': 'test-key'}),
       patch('cli.load_environment'),
       patch('cli.open_database', fake_database),
       patch('cli.open_judge_client', fake_judge),
@@ -254,6 +254,37 @@ class JudgeCliTest(unittest.TestCase):
     latest = Manifest(self.manifest).latest()
     self.assertNotIn(f'judge:{self.source_run}:sc:1', latest)
     self.assertEqual(latest[f'judge:{self.source_run}:main:1'].status, StepStatus.FAILED)
+
+  def test_an_answer_only_pass_of_another_judge_is_its_own_step_and_arm(self) -> None:
+    status, output = self._judge('--arm', 'main', '--answer-only', '--judge', 'qwen4', unresolved=[])
+
+    self.assertEqual(status, 0, output)
+    kwargs = self.service.repeat_evaluation.call_args.kwargs
+    self.assertEqual(kwargs['metrics'], ['answer_correctness_judge'])
+    self.assertEqual(
+      kwargs['metadata'],
+      {
+        'step': f'judge:{self.source_run}:main:1:answer@qwen4',
+        'configuration': 'wixqa/react/gpt',
+        'arm': 'main@qwen4',
+        'repetition': 1,
+        'judge': {
+          'model': 'qwen4-35b-a3b',
+          'temperature': 1.0,
+          'thinking_level': None,
+          'output_attempts': 3,
+          'reasoning_effort': 'high',
+        },
+      },
+    )
+
+  def test_a_samples_file_cannot_narrow_a_pilot(self) -> None:
+    with redirect_stderr(io.StringIO()) as errors:
+      status, _ = self._judge('--arm', 'main', '--pilot', '--samples-file', 'annotated.txt', unresolved=[])
+
+    self.assertEqual(status, 2)
+    self.assertIn('pass one', errors.getvalue())
+    self.service.repeat_evaluation.assert_not_awaited()
 
   def test_a_recall_only_pass_is_its_own_step_with_its_own_retries(self) -> None:
     self._judge('--arm', 'main', '--repetition', '2', unresolved=[uuid4()])

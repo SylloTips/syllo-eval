@@ -11,6 +11,8 @@ from google.genai import types
 from langchain_core.messages import AIMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_google_genai.chat_models import _response_to_result
+from langchain_openai import ChatOpenAI
+from openai.types.chat import ChatCompletion
 
 from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
 from syllo_eval.evaluation.metrics.implementations.plan.correctness_judge import PlanCorrectnessJudgeMetric
@@ -706,6 +708,59 @@ class StrandsWorkerTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(result.metadata['judge_usage']['input_tokens'], 300)
     self.assertIn('beyond the limit of 3', result.error_message or '')
     self.assertEqual(len(chat.calls), 3)
+
+  async def test_an_openai_compatible_judge_gets_strands_openai_request_without_streaming(self) -> None:
+    requests: list[dict[str, Any]] = []
+    verdict = {'reasoning': 'It names Dana.', 'verdict': 'CORRECT'}
+
+    async def create(**request: Any) -> ChatCompletion:
+      requests.append(request)
+      tool_call = {
+        'id': 'c1',
+        'type': 'function',
+        'function': {'name': CORRECTNESS_TOOL, 'arguments': json.dumps(verdict)},
+      }
+      message = {'role': 'assistant', 'content': None, 'reasoning_content': 'Thinking.', 'tool_calls': [tool_call]}
+      usage = {
+        'prompt_tokens': 100,
+        'completion_tokens': 7,
+        'total_tokens': 107,
+        'prompt_tokens_details': {'cached_tokens': 60},
+        'completion_tokens_details': {'reasoning_tokens': 5},
+      }
+      choice = {'index': 0, 'finish_reason': 'tool_calls', 'message': message}
+      return ChatCompletion.model_validate(
+        {
+          'id': 'r1',
+          'object': 'chat.completion',
+          'created': 0,
+          'model': 'judge-1-q4',
+          'choices': [choice],
+          'usage': usage,
+        }
+      )
+
+    chat = MagicMock(spec=ChatOpenAI)
+    chat.model, chat.reasoning_effort, chat.root_async_client = 'judge-1', 'high', MagicMock()
+    chat.model_copy.return_value = chat
+    chat.root_async_client.chat.completions.create = create
+
+    result = await self.compute(StrandsCorrectness, cast(Any, chat), answer_span(), ground_truths(truth()))
+
+    self.assertEqual((result.status, result.score), (MetricComputationStatus.COMPLETED, 1.0), result.error_message)
+    [request] = requests
+    self.assertEqual(
+      (request['model'], request['stream'], request['temperature'], request['reasoning_effort']),
+      ('judge-1', False, 0.0, 'high'),
+    )
+    self.assertEqual([tool['function']['name'] for tool in request['tools']], [CORRECTNESS_TOOL])
+    self.assertEqual(request['messages'][0]['role'], 'system')
+    assert result.metadata is not None
+    self.assertEqual((result.metadata['judge_provider'], result.metadata['judge_response_id']), ('openai', 'r1'))
+    self.assertEqual(
+      result.metadata['judge_usage'],
+      {'input_tokens': 100, 'output_tokens': 7, 'total_tokens': 107, 'cached_input_tokens': 60, 'reasoning_tokens': 5},
+    )
 
   async def test_a_judge_error_fails_the_unit_with_its_class(self) -> None:
     result = await self.compute(
