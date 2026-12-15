@@ -19,7 +19,6 @@ from analysis.scores import LABELS, question_scores
 from config import Configuration
 
 ARMS = ('main', 'wt', 'deepeval', 'openevals', 'promptfoo', 'strands')
-ANNOTATORS = ('A', 'B', 'C', 'D')
 AC = {metric: label for metric, label in LABELS.items() if label == 'AC'}
 Key = dict[str, tuple[str, str, str, str]]
 
@@ -37,12 +36,18 @@ def read_annotations(directory: Path) -> tuple[dict[str, dict[str, int]], set[st
       row['item_id']: (row['configuration'], row['collection_run_id'], row['trace_id'], row['sample_key'])
       for row in csv.DictReader(handle)
     }
-  exports = {letter: _one(directory, f'erb-task1-{letter}-*.json') for letter in ANNOTATORS}
+  letters = sorted({path.name.split('-')[2] for path in directory.glob('erb-task1-?-*.json')})
+  if len(letters) < 2:
+    raise ValueError(f'{directory} needs two or more annotator exports erb-task1-<letter>-*.json, found {len(letters)}')
+  exports = {letter: _one(directory, f'erb-task1-{letter}-*.json') for letter in letters}
   ties = _one(directory, 'erb-task1-ties-*.json')
   packet = (directory / 'task1-items.json').read_bytes()
   packets = {export['packet'] for export in (*exports.values(), ties)}
   if packets != {hashlib.sha256(packet).hexdigest()}:
     raise ValueError(f'the annotation files do not all come from task1-items.json: {sorted(packets)}')
+  loaded = {letter: file['grades'] for letter, file in ties.get('files', {}).items()}
+  if loaded != {letter: export['grades'] for letter, export in exports.items()}:
+    raise ValueError(f'the annotator exports {letters} are not the ones the tie-break loaded: {sorted(loaded)}')
   shown = {item['item_id']: (item['question'], item['agent_answer']) for item in json.loads(packet)}
   with (directory / 'answers.jsonl').open(encoding='utf-8') as handle:
     traced = {
@@ -121,20 +126,23 @@ def _mean(rater: str, repetition: int | None, rows: Sequence[Mapping[str, Any]])
 def human_rows(
   humans: Mapping[str, Mapping[str, int]], flagged: Collection[str], ties: Mapping[str, Any], finals: Mapping[str, int]
 ) -> list[dict[str, Any]]:
-  pairs = [_row(a, None, b, 'ρ', *agreement('ρ', humans[a], humans[b])) for a, b in combinations(ANNOTATORS, 2)]
-  complete = [item for item in finals if all(item in humans[letter] for letter in ANNOTATORS)]
-  ratings = [[humans[letter][item] for letter in ANNOTATORS] for item in complete]
+  pairs = [_row(a, None, b, 'ρ', *agreement('ρ', humans[a], humans[b])) for a, b in combinations(humans, 2)]
+  complete = [item for item in finals if all(item in grades for grades in humans.values())]
+  ratings = [[grades[item] for grades in humans.values()] for item in complete]
   splits = Counter(max(sum(r), len(r) - sum(r)) for r in ratings)
   return [
     *pairs,
     _mean('annotators', None, pairs),
     _row('annotators', None, 'Fleiss', 'κ', fleiss_kappa(ratings), len(complete)),
-    *(_row('annotators', None, f'{v}–{4 - v}', 'items', None, splits[v]) for v in (4, 3, 2)),
+    *(
+      _row('annotators', None, f'{v}–{len(humans) - v}', 'items', None, splits[v])
+      for v in range(len(humans), (len(humans) - 1) // 2, -1)
+    ),
     _row('annotators', None, 'flagged', 'items', None, len(flagged)),
     _row('annotators', None, 'tie-break', 'items', None, len(ties)),
     *(
       _row(letter, None, 'graded correct', 'share', mean(humans[letter].values()), len(humans[letter]))
-      for letter in ANNOTATORS
+      for letter in humans
     ),
     _row('final', None, 'graded correct', 'share', mean(finals.values()), len(finals)),
   ]

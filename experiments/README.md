@@ -42,7 +42,7 @@ of the trace it assesses. The paper asks three questions:
 
 | | Question | Evidence | Paper |
 |---|---|---|---|
-| RQ1 | Do the judges agree with human and benchmark references? | judge decisions vs. gold documents and facts; answer grades vs. two annotators; plan grades vs. task rewards | Table 2 |
+| RQ1 | Do the judges agree with human and benchmark references? | judge decisions vs. gold documents and facts; answer grades vs. five annotators; plan grades vs. task rewards | Table 2 |
 | RQ2 | Do the metrics rank agents of different quality correctly? | Kendall τ against reference rankings; significant pairs; configurations degraded on purpose | Table 3 |
 | RQ3 | Do the judges stay accurate, and affordable, as inputs grow? | retrieved lists of 5–320 documents; trace-length terciles and padding up to 128k tokens; judge cost | Table 4 |
 
@@ -984,17 +984,18 @@ write.
   scores count half. It also counts the rewarded trajectories that fail τ²-bench's action check, which deviate from the
   reference, with both metrics' mean on them.
 - `answers` (RQ1 Answers; `--arms`: `main`, `wt`, `deepeval`, `openevals`, `promptfoo`, `strands`) compares Answer Correctness with the human
-  grades of the 180 annotated ERB answers, read from `outputs/annotations/erb-task1/`: the four annotators' exports
-  (`erb-task1-<A-D>-*.json`), the tie-break file (`erb-task1-ties-*.json`), the packet they graded
+  grades of the annotated ERB answers, read from `outputs/annotations/erb-task1/`: one export per annotator
+  (`erb-task1-<letter>-*.json`, one letter each, two or more), the tie-break file (`erb-task1-ties-*.json`, which
+  must hold the same exports), the packet they graded
   (`task1-items.json`, whose SHA-256 each of them names), and the coordinator's key (`coordinator-key.csv`) and
   answers (`answers.jsonl`). The key must agree with `answers.jsonl` on each item's configuration, collection run,
   question and trace, and that trace's question and answer must be the ones the packet shows for the item, so a key
   of another packet or with swapped items or questions stops the analysis. An answer's final grade is the majority;
-  2–2 ties and flagged answers take the tie-break grade. Each answer is matched to its run sample by the key's trace,
+  tied and flagged answers take the tie-break grade. Each answer is matched to its run sample by the key's trace,
   and only the annotated answers' AC units are read, so a failure elsewhere in a run does not stop the analysis.
   Per arm and repetition, it gives Spearman's ρ of AC against the final grades and against each annotator, with their
-  mean. For the annotators, it gives ρ for each pair and their mean, Fleiss' κ on the answers all four graded, the
-  4–0, 3–1 and 2–2 splits, the flagged and tie-break counts, and each annotator's share of answers graded correct.
+  mean. For the annotators, it gives ρ for each pair and their mean, Fleiss' κ on the answers every annotator graded,
+  the splits (5–0, 4–1 and 3–2 with five annotators), the flagged and tie-break counts, and each annotator's share of answers graded correct.
 - `retest` (RQ1 Retest; `--arms`: `main`) compares the three passes of the main arm, pair by pair (1-2, 1-3, 2-3),
   over the items both passes have: Cohen's κ on the `relevance` and `attribution` decisions, Spearman's ρ on the
   per-question CP, CR, AC and PC scores of `scores`, pooled per benchmark over the six configurations (and τ²-bench's
@@ -1019,10 +1020,10 @@ write.
   p-values. The JSON rows hold each pair's question count, mean difference, p and corrected p. A pair with fewer
   than two shared questions has no p, and leaves the metric's power empty.
 - `answer-rankings` (RQ2 Answers; `--arms`: `main`, `wt`, `deepeval`, `openevals`, `promptfoo`, `strands`) reads the annotations as `answers`
-  does and keeps AC to the 30 annotated ERB questions. For the final grades and for each arm and repetition, it gives
+  does and keeps AC to the annotated ERB questions. For the final grades and for each arm and repetition, it gives
   each configuration's mean over its annotated answers, with their number and its rank, and the discriminative power as
   `power` computes it; for AC, Kendall τ-b compares its ranking with the final grades'. A configuration with fewer
-  scored answers, such as WT's failed ones, is still compared with the humans' mean over all 30.
+  scored answers, such as WT's failed ones, is still compared with the humans' mean over all its answers.
 - `known-order` (RQ2 Known order; `--arms`: `main`, `sc`, `deepeval`) compares each degraded configuration's base
   (ReAct/GPT on ERB) with its degraded runs, for each arm and repetition that has them: the `scores` of each metric
   at f = 0, 0.25 and 0.5, Kendall τ-b against the known order f = 0 ≻ 0.25 ≻ 0.5, and the relative drop from f = 0 to
@@ -1031,7 +1032,7 @@ write.
   not only on those the judge run completed, so the check does not depend on the judge's coverage. The three-point τ-b
   and relative drops have no intervals or tests.
 - `trace-length` (RQ3 Trace length; `--arms`: `main`, `wt`, `deepeval`, `agentevals`, `openevals`, `promptfoo`,
-  `strands`) splits the 180
+  `strands`) splits the
   annotated ERB answers and the τ²-bench trajectories into three parts of equal size by the input tokens of their WT
   unit (`judge_usage.input_tokens`: the rendered whole trace and the prompt), whatever `--arms` selects; units that
   overflowed the judge's context window have no count and sort last. In each part and for each arm and repetition, it
@@ -1062,12 +1063,13 @@ write.
 - `significance` (`--arms`: any, default all) runs paired bootstrap tests (10,000 resamples, seed 0, percentile
   intervals, two-sided p) over questions or τ²-bench tasks: RQ1 κ and acceptance differences per task (relevance
   on ERB and WixQA, fact support on ERB), on all facts and on judged facts only, with Syllo-eval runs 2 and 3 at raw p;
-  ρ with the label-based scores of `label-agreement`; answer ρ on the 180 graded answers and on the 145 that WT scored
+  ρ with the label-based scores of `label-agreement`; answer ρ on the 600 graded answers and on the 464 that WT scored
   (OpenEvals there at raw p); plan AUROC; answer and plan terciles of trace length; and fact support κ by context
   length, where a resampled question brings all its in-bin traces and facts. Each RQ1 task draws its resamples from
   the seed; the other blocks share one stream in that order, so a new block goes at the end. The resamples depend only
   on the items the published arms share, which promptfoo and Strands must cover, so adding an arm never moves a
-  published estimate or raw p. Each block's comparisons between the selected
+  published estimate or raw p. WT must score every graded answer that fits its context window. Each block's
+  comparisons between the selected
   arms form one Holm family, so adding an arm enlarges it; without promptfoo and Strands, the families are the published
   ones. Each row names the strongest external judge of its test among them. Its last block compares gold recall at 80
   and 320 documents and non-gold accepts at 320 on all 41 `multi-gold` lists, counting failures as zero for both
@@ -1130,7 +1132,7 @@ The parent project's `poetry run ruff check .` and `poetry run ruff format .` al
    - the Strands Evals baseline (`syllo-exp strands`).
 3. **Construct.** RQ3 lists are built in memory from stored search spans (`syllo-exp input-growth`); padded traces are
    imported as new traces.
-4. **Annotate.** Humans grade 240 answers and verify ERB facts.
+4. **Annotate.** Humans grade 600 answers and verify ERB facts.
 5. **Analyze.** Tables 2–4 and every red placeholder are regenerated from the exports.
 
 A pilot on a small slice gates the full campaign (`benchmarks pilot`, then `collect --pilot`), and `judge --pilot`

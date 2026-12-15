@@ -309,6 +309,9 @@ rendered trace's size; a failed SC unit: its output budget and, for CP, its rank
     and its first paragraph ends with one added sentence saying that the answer or plan is the agent root's.
   - Every unit that loads its trace records the rendered trace's span count and length in characters, judge failures
     included. A unit skipped by the built-in rule, or failing to load its trace, records none.
+  - On ERB, WT scores only the annotated answers, in two passes with the same code and prompts: the first 30
+    questions, then the 70 added to the grading later. The first pass's run metadata names the AC system prompt v1; it
+    was v2.
   - It is compared with the built-in Answer and Plan Correctness, which record judge failures the same way.
 
 ## DeepEval baseline
@@ -646,8 +649,8 @@ rules and result metadata stay those of the compared metric.
     on false positives, because non-gold items can be relevant. Cohen's κ is secondary.
   - Degraded runs are excluded.
 - **Answers:**
-  - Four annotators grade each answer correct (1.0) or incorrect (0.0) with the AC system prompt (v2), verbatim, blind
-    to configuration and judge output. The final grade is the majority; a fifth person settles 2–2 ties and flagged
+  - Five annotators grade each answer correct (1.0) or incorrect (0.0) with the AC system prompt (v2), verbatim, blind
+    to configuration and judge output. The final grade is the majority; a sixth person settles ties and flagged
     answers.
   - Report Spearman ρ of the judge vs. the adjudicated grades.
   - Report judge vs. each annotator next to annotator vs. annotator.
@@ -706,7 +709,7 @@ rules and result metadata stay those of the compared metric.
     in-bin traces and facts across configurations, with the same draw for every judge.
   - Terciles use the input tokens the judge counts for the WT call: the rendered whole trace and the prompt. Units
     that overflow the judge's context window have no count and sort after every counted unit.
-  - The 180 annotated ERB answers and the τ²-bench trajectories are each sorted by that length and split into three
+  - The 600 annotated ERB answers and the τ²-bench trajectories are each sorted by that length and split into three
     parts of equal size. In each part, AC is compared with the human grades (Spearman's ρ) and PC with the reward
     (AUROC), for Syllo-eval and Syllo-eval-WT.
   - Padding adds non-gold search spans as children of the agent root, so that they are part of the trace WT reads:
