@@ -1063,7 +1063,7 @@ write.
 - `significance` (`--arms`: any, default all) runs paired bootstrap tests (10,000 resamples, seed 0, percentile
   intervals, two-sided p) over questions or τ²-bench tasks: RQ1 κ and acceptance differences per task (relevance
   on ERB and WixQA, fact support on ERB), on all facts and on judged facts only, with Syllo-eval runs 2 and 3 at raw p;
-  ρ with the label-based scores of `label-agreement`; answer ρ on the 180 graded answers and on the 145 that WT scored
+  ρ with the label-based scores of `label-agreement`; answer ρ on the 600 graded answers and on the 464 that WT scored
   (OpenEvals there at raw p); plan AUROC; answer and plan terciles of trace length; and fact support κ by context
   length, where a resampled question brings all its in-bin traces and facts. Each RQ1 task draws its resamples from
   the seed; the other blocks share one stream in that order, so a new block goes at the end. The resamples depend only
