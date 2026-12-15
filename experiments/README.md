@@ -1068,7 +1068,8 @@ write.
   length, where a resampled question brings all its in-bin traces and facts. Each RQ1 task draws its resamples from
   the seed; the other blocks share one stream in that order, so a new block goes at the end. The resamples depend only
   on the items the published arms share, which promptfoo and Strands must cover, so adding an arm never moves a
-  published estimate or raw p. Each block's comparisons between the selected
+  published estimate or raw p. WT must score every graded answer that fits its context window. Each block's
+  comparisons between the selected
   arms form one Holm family, so adding an arm enlarges it; without promptfoo and Strands, the families are the published
   ones. Each row names the strongest external judge of its test among them. Its last block compares gold recall at 80
   and 320 documents and non-gold accepts at 320 on all 41 `multi-gold` lists, counting failures as zero for both

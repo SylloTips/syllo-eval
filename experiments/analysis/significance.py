@@ -412,12 +412,20 @@ async def significance(
   for arm in ('promptfoo', 'strands'):
     if missing := items - scores[arm].keys():
       raise ValueError(f'{arm} did not score {len(missing)} graded answers, such as {min(missing)}')
+  wt_items = items & scores['wt'].keys()
+  if unscored := {item for item in items if item_lengths[item] is not None} - wt_items:
+    raise ValueError(
+      f'wt did not score {len(unscored)} graded answers that fit its context window, such as {min(unscored)}; '
+      'score them again'
+    )
   answer_pairs = _pairs(ANSWER_ARMS, ('promptfoo', 'strands'))
-  rows += _clustered('Answer ρ', 'Answer rho (180)', items, questions, finals, scores, answer_pairs, spearman, rng)
+  rows += _clustered(
+    'Answer ρ', f'Answer rho ({len(items)})', items, questions, finals, scores, answer_pairs, spearman, rng
+  )
   rows += _clustered(
     'Answer ρ',
-    'Answer rho (145 WT answers)',
-    items & scores['wt'].keys(),
+    f'Answer rho ({len(wt_items)} WT answers)',
+    wt_items,
     questions,
     finals,
     scores,
