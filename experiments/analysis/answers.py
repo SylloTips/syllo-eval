@@ -37,14 +37,17 @@ def read_annotations(directory: Path) -> tuple[dict[str, dict[str, int]], set[st
       for row in csv.DictReader(handle)
     }
   letters = sorted({path.name.split('-')[2] for path in directory.glob('erb-task1-?-*.json')})
-  if not letters:
-    raise ValueError(f'{directory} has no annotator exports erb-task1-<letter>-*.json')
+  if len(letters) < 2:
+    raise ValueError(f'{directory} needs two or more annotator exports erb-task1-<letter>-*.json, found {len(letters)}')
   exports = {letter: _one(directory, f'erb-task1-{letter}-*.json') for letter in letters}
   ties = _one(directory, 'erb-task1-ties-*.json')
   packet = (directory / 'task1-items.json').read_bytes()
   packets = {export['packet'] for export in (*exports.values(), ties)}
   if packets != {hashlib.sha256(packet).hexdigest()}:
     raise ValueError(f'the annotation files do not all come from task1-items.json: {sorted(packets)}')
+  loaded = {letter: file['grades'] for letter, file in ties.get('files', {}).items()}
+  if loaded != {letter: export['grades'] for letter, export in exports.items()}:
+    raise ValueError(f'the annotator exports {letters} are not the ones the tie-break loaded: {sorted(loaded)}')
   shown = {item['item_id']: (item['question'], item['agent_answer']) for item in json.loads(packet)}
   with (directory / 'answers.jsonl').open(encoding='utf-8') as handle:
     traced = {

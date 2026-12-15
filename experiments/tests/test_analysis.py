@@ -469,42 +469,53 @@ class RetestTest(unittest.TestCase):
 
 
 class AnswersTest(unittest.TestCase):
-  def test_reads_one_export_for_each_annotator_letter_it_finds(self) -> None:
+  def _write_annotations(self, directory: Path, letters: str, loaded: str) -> None:
     packet = json.dumps(
       [{'item_id': f'I{n}', 'question': f'q{n}', 'expected_answer': 'e', 'agent_answer': f'a{n}'} for n in (1, 2)]
     ).encode()
     digest = hashlib.sha256(packet).hexdigest()
+    (directory / 'task1-items.json').write_bytes(packet)
+    (directory / 'coordinator-key.csv').write_text(
+      'item_id,configuration,collection_run_id,trace_id,sample_key\n' + ''.join(f'I{n},c,r,t{n},s{n}\n' for n in (1, 2))
+    )
+    (directory / 'answers.jsonl').write_text(
+      ''.join(
+        json.dumps(
+          {
+            'trace_id': f't{n}',
+            'configuration': 'c',
+            'collection_run_id': 'r',
+            'sample_key': f's{n}',
+            'question': f'q{n}',
+            'agent_answer': f'a{n}',
+          }
+        )
+        + '\n'
+        for n in (1, 2)
+      )
+    )
+    grades = {f'I{n}': {'grade': 1, 'comment': '', 'flagged': False} for n in (1, 2)}
+    for letter in letters:
+      (directory / f'erb-task1-{letter}-2026-12-14T0000.json').write_text(
+        json.dumps({'packet': digest, 'grades': grades})
+      )
+    files = {letter: {'grades': grades} for letter in loaded}
+    (directory / 'erb-task1-ties-2026-12-14T0000.json').write_text(
+      json.dumps({'packet': digest, 'files': files, 'finals': {}})
+    )
+
+  def test_reads_one_export_for_each_annotator_letter_it_finds(self) -> None:
     with tempfile.TemporaryDirectory() as folder:
-      directory = Path(folder)
-      (directory / 'task1-items.json').write_bytes(packet)
-      (directory / 'coordinator-key.csv').write_text(
-        'item_id,configuration,collection_run_id,trace_id,sample_key\n'
-        + ''.join(f'I{n},c,r,t{n},s{n}\n' for n in (1, 2))
-      )
-      (directory / 'answers.jsonl').write_text(
-        ''.join(
-          json.dumps(
-            {
-              'trace_id': f't{n}',
-              'configuration': 'c',
-              'collection_run_id': 'r',
-              'sample_key': f's{n}',
-              'question': f'q{n}',
-              'agent_answer': f'a{n}',
-            }
-          )
-          + '\n'
-          for n in (1, 2)
-        )
-      )
-      for letter in 'ABCDE':
-        grades = {f'I{n}': {'grade': 1, 'comment': '', 'flagged': False} for n in (1, 2)}
-        (directory / f'erb-task1-{letter}-2026-12-14T0000.json').write_text(
-          json.dumps({'packet': digest, 'grades': grades})
-        )
-      (directory / 'erb-task1-ties-2026-12-14T0000.json').write_text(json.dumps({'packet': digest, 'finals': {}}))
-      humans = answers.read_annotations(directory)[0]
+      self._write_annotations(Path(folder), 'ABCDE', 'ABCDE')
+      humans = answers.read_annotations(Path(folder))[0]
     self.assertEqual(sorted(humans), list('ABCDE'))
+
+  def test_the_exports_are_two_or_more_and_the_ones_the_tie_break_loaded(self) -> None:
+    for letters, loaded, message in (('ABCD', 'ABCDE', 'tie-break loaded'), ('A', 'A', 'two or more')):
+      with self.subTest(letters=letters), tempfile.TemporaryDirectory() as folder:
+        self._write_annotations(Path(folder), letters, loaded)
+        with self.assertRaisesRegex(ValueError, message):
+          answers.read_annotations(Path(folder))
 
   def test_splits_follow_the_number_of_annotators(self) -> None:
     votes = {'I1': (1, 1, 1, 1, 1), 'I2': (1, 1, 1, 1, 0), 'I3': (1, 1, 1, 0, 0), 'I4': (0, 0, 0, 0, 1)}

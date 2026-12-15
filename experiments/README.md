@@ -985,7 +985,8 @@ write.
   reference, with both metrics' mean on them.
 - `answers` (RQ1 Answers; `--arms`: `main`, `wt`, `deepeval`, `openevals`, `promptfoo`, `strands`) compares Answer Correctness with the human
   grades of the 180 annotated ERB answers, read from `outputs/annotations/erb-task1/`: one export per annotator
-  (`erb-task1-<letter>-*.json`, one letter each), the tie-break file (`erb-task1-ties-*.json`), the packet they graded
+  (`erb-task1-<letter>-*.json`, one letter each, two or more), the tie-break file (`erb-task1-ties-*.json`, which
+  must hold the same exports), the packet they graded
   (`task1-items.json`, whose SHA-256 each of them names), and the coordinator's key (`coordinator-key.csv`) and
   answers (`answers.jsonl`). The key must agree with `answers.jsonl` on each item's configuration, collection run,
   question and trace, and that trace's question and answer must be the ones the packet shows for the item, so a key
