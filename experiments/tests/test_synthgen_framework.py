@@ -412,13 +412,14 @@ class TraceTest(unittest.TestCase):
 
 class ServiceFactoryTest(unittest.IsolatedAsyncioTestCase):
   async def test_the_judge_is_the_one_of_the_other_experiments(self) -> None:
-    config = load_config().models.judge
-    service = create_service(
-      Settings(
-        database=DatabaseSettings(password='password'),
-        llm_judge=LlmJudgeSettings(gemini=GeminiJudgeSettings(api_key='key')),
+    experiment = load_config()
+    config = experiment.models.judge.model_copy(update={'thinking_level': 'high'})
+    models = experiment.models.model_copy(update={'judge': config})
+    gemini = GeminiJudgeSettings(api_key='key', base_url='https://proxy.test')
+    with mock.patch('synthgen.adapter.load_config', return_value=experiment.model_copy(update={'models': models})):
+      service = create_service(
+        Settings(database=DatabaseSettings(password='password'), llm_judge=LlmJudgeSettings(gemini=gemini))
       )
-    )
     settings = service.settings.llm_judge
     client: Any = service._judge_client_factory(settings)
     with mock.patch.object(GeminiLlmJudgeClient, 'judge') as judge:
@@ -433,7 +434,8 @@ class ServiceFactoryTest(unittest.IsolatedAsyncioTestCase):
       ('key', config.timeout_seconds, config.max_retries),
     )
     self.assertEqual(settings.gemini.output_attempts, config.output_attempts)
-    self.assertIsNone(config.thinking_level, 'create_service does not pass a thinking level to the judge')
+    chat_model = client._inner._chat_model
+    self.assertEqual((chat_model.thinking_level, chat_model.client_args), ('high', None))
 
 
 ROWS = (

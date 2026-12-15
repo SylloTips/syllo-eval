@@ -32,7 +32,7 @@ from syllo_eval.trace_semantics import (
 )
 
 from config import load_config
-from judge import ConfiguredTemperatureJudgeClient
+from judge import ConfiguredTemperatureJudgeClient, build_chat_model
 from synthgen.otlp import SEARCH_SPAN
 
 ADAPTER_NAME = 'synthetic-otel'
@@ -97,7 +97,8 @@ def create_service(settings: Settings) -> EvaluationService:
     settings.model_copy(update={'llm_judge': llm_judge}),
     trace_adapters_by_name={ADAPTER_NAME: SyntheticTraceAdapter()},
     judge_client_factory=lambda config: ConfiguredTemperatureJudgeClient(
-      GeminiLlmJudgeClient(config.gemini, config.max_concurrent_requests), judge.temperature
+      GeminiLlmJudgeClient(config.gemini, config.max_concurrent_requests, build_chat_model(judge, config.gemini)),
+      judge.temperature,
     ),
   )
 
