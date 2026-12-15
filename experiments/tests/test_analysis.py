@@ -728,12 +728,29 @@ class SignificanceTest(unittest.TestCase):
           for arm in ('main', 'sc', 'deepeval', 'openevals'):
             verdicts.setdefault((arm, 1), {})[trace, 'fact'] = question < (1 if arm == 'sc' else 2)
       with mock.patch.object(significance.context_length, 'PARTS', [('short', 0, 40_000)]):
-        return significance._length_rows(verdicts, supported, tokens, questions, np.random.default_rng(0))[0]
+        return significance._length_rows(verdicts, supported, tokens, questions)[0]
 
     with mock.patch.object(significance, 'RESAMPLES', 100):
       single = run(1)
       self.assertEqual(single, run(3))
     self.assertLess(single['ci'][0], single['ci'][1])
+
+  def test_a_cohort_draws_the_same_resamples_whatever_ran_before_it(self) -> None:
+    items = [f'i{n}' for n in range(12)]
+    questions = {item: f'q{n % 6}' for n, item in enumerate(items)}
+    grades = {item: float(n % 2) for n, item in enumerate(items)}
+    scores = {'a': {item: float(n * 7 % 5) for n, item in enumerate(items)}, 'b': grades}
+
+    def run(cohort: str) -> dict[str, Any]:
+      return significance._clustered(
+        'B', 'T', items, questions, grades, scores, [('a', 'b')], significance.spearman, cohort
+      )[0]
+
+    with mock.patch.object(significance, 'RESAMPLES', 200):
+      first = run('answer/full')
+      run('plan/full')
+      self.assertEqual(run('answer/full'), first)
+      self.assertNotEqual(run('answer/wt')['ci'], first['ci'])
 
   def test_a_new_arm_leaves_the_published_cells_unchanged(self) -> None:
     rng = np.random.default_rng(1)

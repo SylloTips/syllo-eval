@@ -1066,7 +1066,9 @@ write.
   ρ with the label-based scores of `label-agreement`; answer ρ on the 600 graded answers and on the 464 that WT scored
   (OpenEvals there at raw p); plan AUROC; answer and plan terciles of trace length; and fact support κ by context
   length, where a resampled question brings all its in-bin traces and facts. Each RQ1 task draws its resamples from
-  the seed; the other blocks share one stream in that order, so a new block goes at the end. The resamples depend only
+  the seed, and every other group of comparisons (a label test, the answer and plan cohorts, a trace-length tercile, a
+  context bin, a list size) from its own stream, seeded by the seed and the group's name, so changing one group leaves
+  the others' resamples as they were. The resamples depend only
   on the items the published arms share, which promptfoo and Strands must cover, so adding an arm never moves a
   published estimate or raw p. WT must score every graded answer that fits its context window. Each block's
   comparisons between the selected
