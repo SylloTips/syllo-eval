@@ -165,7 +165,8 @@ folders of traces become two runs of the same agent version. From `experiments/`
    equivalent and 0.0 when they are not.
 
    ```bash
-   poetry run syllo-eval consistency <first run id> <second run id> --report-path consistency.json
+   poetry run syllo-eval --service-factory synthgen.adapter:create_service consistency \
+     <first run id> <second run id> --report-path consistency.json
    ```
 
 The consistency report gives a score for each sample of the dataset, by sample id. The report of either import gives

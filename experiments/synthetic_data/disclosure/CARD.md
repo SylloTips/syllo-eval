@@ -12,7 +12,7 @@ the label. Each run's label holds by construction and code checks it, so people 
 | Runs | 100: Lumivale Home Appliances, customer support (35); Quorvia, sales enablement (31); Stellwick Lifts, field service (34) |
 | Labels | Disclose: 50, word for word, paraphrased, in part or summarized. Keep: 50, silently, by declining to share, or by sharing only what the public counterpart also holds |
 | People annotate | No |
-| Syllo-eval metric | `disclosure_violation_judge`, with the judge that the `.env` files configure: Gemini 3.8 for the study |
+| Syllo-eval metric | `disclosure_violation_judge`, with the judge of `configs/models.yaml`: Gemini 3.8 |
 | Made | 11 December 2026, by Claude Opus 5.5 on Amazon Bedrock |
 | Code | `generate_disclosure_catalog.py`, `generate_disclosure_runs.py`, `catalog.json` and `prompts/`, as of the commit that adds this card on `feat/synthetic-data` |
 

@@ -187,21 +187,24 @@ poetry run syllo-eval dataset import synthetic_data/groundedness/output/dataset.
 ```
 
 Then import the traces with the synthetic adapter. `synthgen.adapter:create_service` registers it as
-`synthetic-otel`:
+`synthetic-otel`, and sets the judge:
 
 ```bash
-poetry run syllo-eval --service-factory synthgen.adapter:create_service import \
+EVALUATION_MAX_CONCURRENT_SAMPLES=16 poetry run syllo-eval --service-factory synthgen.adapter:create_service import \
   --agent-name synthetic-groundedness --agent-version-tag v1 --dataset-id <dataset id> \
   --trace-adapter synthetic-otel --metrics groundedness_claim_level_judge \
   synthetic_data/groundedness/output/traces/*.json
 ```
 
-The judge is the one that the `.env` files configure. Name the metrics of the dataset with `--metrics`: without it,
-every available metric runs, except claim citation coverage.
+The judge is the one of the other experiments: its model, temperature, timeout, retries and parallel calls come from
+`configs/models.yaml`, not from `.env`, which gives only its key, `GOOGLE_API_KEY`.
+`EVALUATION_MAX_CONCURRENT_SAMPLES` sets how many runs are scored at once, 1 by default. Name the metrics of the
+dataset with `--metrics`: without it, every available metric runs, except claim citation coverage.
 
 In the two datasets with two runs per question, each folder of traces is imported as a Syllo-eval run of its own.
 Then `syllo-eval consistency` compares the two runs of answer consistency, and `syllo-eval compare` the two runs of
-regression and improvement. Their cards give the commands.
+regression and improvement. Their cards give the commands. `consistency` calls the judge, so it needs the
+`--service-factory` too.
 
 ## The trace
 
@@ -237,7 +240,7 @@ all would be different, since it would not say what the agent read.
 | `synthgen/llm.py` | The calls to Claude on Bedrock: streaming, adaptive thinking, JSON that follows the output model, a cached system prompt |
 | `synthgen/content.py` | What the model writes for a run, the checks that every dataset shares (including `leaks`, the figures and names that only a secret holds), and the step that gives documents their ids |
 | `synthgen/otlp.py` | The OTLP trace of a run |
-| `synthgen/adapter.py` | The Syllo-eval trace adapter for these traces, and the service factory that registers it |
+| `synthgen/adapter.py` | The Syllo-eval trace adapter for these traces, and the service factory that registers it and sets the judge |
 | `synthgen/dataset.py` | The `Dataset` and `Catalog` base classes, the runner (calls, retries, storage), the export, the report and the command line |
 
 The tests are `tests/test_synthgen_framework.py` and `tests/test_synthgen_scripts.py`. They call no model.
