@@ -122,7 +122,7 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     partial(answers.answer_rankings, annotations_dir=DEFAULT_OUTPUTS / 'annotations' / 'erb-task1'),
     answers.rankings_table,
     answers.ARMS,
-    'RQ2 Answers: the six configurations ranked by Answer Correctness and by the human grades on the 30 annotated '
+    'RQ2 Answers: the six configurations ranked by Answer Correctness and by the human grades on the annotated '
     'ERB questions, with τ-b against the human ranking and the discriminative power of each.',
   ),
   'retest': (
