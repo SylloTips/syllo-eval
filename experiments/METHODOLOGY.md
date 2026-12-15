@@ -636,6 +636,9 @@ rules and result metadata stay those of the compared metric.
   The 2.5th and 97.5th percentiles of the uncentered differences give the pointwise 95% interval. For the two-sided
   p-value, count differences at or below zero and at or above zero. With B defined resamples and m the smaller count,
   p = min(1, 2(m + 1)/(B + 1)). Apply Holm within each block across the selected arms, apart from rows marked raw.
+  Each RQ1 task restarts its resamples at seed 0. Every other group of comparisons resampled together, such as the
+  WT answers or one trace-length tercile, draws from its own stream, derived from seed 0 and the group's name, so a
+  change to one group leaves the others' resamples unchanged.
   The separate `power` analysis uses the centered test described under *RQ2 references*.
 - **Sensitivity analyses**, reported next to the primary results:
   - R and CR per search, averaged over a question's searches;

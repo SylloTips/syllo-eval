@@ -1,3 +1,4 @@
+import hashlib
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from itertools import combinations
@@ -66,6 +67,10 @@ def p_value(differences: np.ndarray) -> float:
   differences = differences[~np.isnan(differences)]
   n = len(differences)
   return min(1.0, 2 * min(float((differences <= 0).sum() + 1) / (n + 1), float((differences >= 0).sum() + 1) / (n + 1)))
+
+
+def _stream(cohort: str) -> np.random.Generator:
+  return np.random.default_rng([SEED, int.from_bytes(hashlib.sha256(cohort.encode()).digest()[:8], 'big')])
 
 
 def _pairs(published: Sequence[str], new: Sequence[str] = ()) -> list[tuple[str, str]]:
@@ -188,7 +193,7 @@ def rq1_rows(cells: Mapping[str, Mapping[str, Mapping[Key, relevance.Decision]]]
   return rows
 
 
-def _label_rows(pairs: labels.Pairs, rng: np.random.Generator) -> list[dict[str, Any]]:
+def _label_rows(pairs: labels.Pairs) -> list[dict[str, Any]]:
   published = ('main', 'sc', 'deepeval', 'openevals')
   rows: list[dict[str, Any]] = []
   for (measure, benchmark), test in LABEL_TESTS:
@@ -215,6 +220,7 @@ def _label_rows(pairs: labels.Pairs, rng: np.random.Generator) -> list[dict[str,
       reference = np.array([found['main'][question][1] for question in questions])
       configurations.append((position, scores, reference))
     point = {arm: float(np.mean([spearman(scores[arm], ref) for _, scores, ref in configurations])) for arm in arms}
+    rng = _stream(f'label/{measure}/{benchmark}')
     boots = {arm: np.empty(RESAMPLES) for arm in arms}
     for resample in range(RESAMPLES):
       drawn = rng.integers(0, len(universe), len(universe))
@@ -239,7 +245,7 @@ def _clustered(
   scores: Mapping[str, Mapping[str, float]],
   pairs: Sequence[tuple[str, str]],
   statistic: Callable[[np.ndarray, np.ndarray], float],
-  rng: np.random.Generator,
+  cohort: str,
   raw: Collection[tuple[str, str]] = (),
 ) -> list[dict[str, Any]]:
   items = sorted(items)
@@ -251,6 +257,7 @@ def _clustered(
   arms = list(dict.fromkeys(arm for pair in pairs for arm in pair))
   values = {arm: np.array([scores[arm][item] for item in items], dtype=float) for arm in arms}
   point = {arm: statistic(values[arm], labels_) for arm in arms}
+  rng = _stream(cohort)
   boots = {arm: np.empty(RESAMPLES) for arm in arms}
   for resample in range(RESAMPLES):
     drawn = np.concatenate([members[clusters[j]] for j in rng.integers(0, len(clusters), len(clusters))])
@@ -308,7 +315,6 @@ def _length_rows(
   supported: Mapping[str, bool],
   tokens: Mapping[str, int],
   questions: Mapping[str, UUID],
-  rng: np.random.Generator,
 ) -> list[dict[str, Any]]:
   published = ('main', 'sc', 'deepeval', 'openevals')
   found = {arm: claims for (arm, repetition), claims in verdicts.items() if arm != 'main' or repetition == 1}
@@ -327,6 +333,7 @@ def _length_rows(
         accepted = found[arm][(trace, claim)]
         counts[arm][index[questions[trace]], 0 if accepted and label else 1 if accepted else 2 if label else 3] += 1
     point = {arm: kappa(counts[arm].sum(0)) for arm in arms}
+    rng = _stream(f'fact-support/{low}-{high}')
     boots = {arm: np.empty(RESAMPLES) for arm in arms}
     for resample in range(RESAMPLES):
       weights = np.bincount(rng.integers(0, len(index), len(index)), minlength=len(index))
@@ -345,7 +352,7 @@ def _list_outcome(inputs: multi_gold.Inputs, judge: str, question: str, n: str) 
   return sum(found[slot] for slot in golds) / len(golds), sum(v for slot, v in enumerate(found) if slot not in golds)
 
 
-def _list_rows(inputs: multi_gold.Inputs, rng: np.random.Generator) -> list[dict[str, Any]]:
+def _list_rows(inputs: multi_gold.Inputs) -> list[dict[str, Any]]:
   questions = sorted(inputs.questions)
   pairs = [('sc', 'main'), ('deepeval', 'main'), ('deepeval', 'sc')]
   rows: list[dict[str, Any]] = []
@@ -356,6 +363,7 @@ def _list_rows(inputs: multi_gold.Inputs, rng: np.random.Generator) -> list[dict
     }
     recall = {arm: np.array([found for found, _ in values]) for arm, values in outcomes.items()}
     accepted = {arm: np.array([found for _, found in values], dtype=float) for arm, values in outcomes.items()}
+    rng = _stream(f'list/{n}')
     boots = {arm: np.empty(RESAMPLES) for arm in outcomes}
     accepted_boots = {arm: np.empty(RESAMPLES) for arm in outcomes}
     for resample in range(RESAMPLES):
@@ -405,9 +413,7 @@ async def significance(
   claim_data = await context_length.claim_verdicts(db_manager, configurations, labels.ARMS)
 
   rows = rq1_rows(cells, judged_only=False) + rq1_rows(cells, judged_only=True)
-  # The other blocks share one stream, drawn in the published order; a new block goes at the end.
-  rng = np.random.default_rng(SEED)
-  rows += _label_rows(pairs, rng)
+  rows += _label_rows(pairs)
   items = set(finals).intersection(*(scores[arm] for arm in ANSWER_ARMS))
   for arm in ('promptfoo', 'strands'):
     if missing := items - scores[arm].keys():
@@ -420,7 +426,7 @@ async def significance(
     )
   answer_pairs = _pairs(ANSWER_ARMS, ('promptfoo', 'strands'))
   rows += _clustered(
-    'Answer ρ', f'Answer rho ({len(items)})', items, questions, finals, scores, answer_pairs, spearman, rng
+    'Answer ρ', f'Answer rho ({len(items)})', items, questions, finals, scores, answer_pairs, spearman, 'answer/full'
   )
   rows += _clustered(
     'Answer ρ',
@@ -431,25 +437,30 @@ async def significance(
     scores,
     [('main', 'wt'), ('main', 'openevals')],
     spearman,
-    rng,
+    'answer/wt',
     raw=[('main', 'openevals')],
   )
   rows += _clustered(
-    'Plan AUROC', 'Plan AUROC (896)', traces, tasks, rewarded, pc, _pairs(PLAN_ARMS, ('strands',)), auroc, rng
+    'Plan AUROC', 'Plan AUROC (896)', traces, tasks, rewarded, pc, _pairs(PLAN_ARMS, ('strands',)), auroc, 'plan/full'
   )
   parts = trace_length.terciles(item_lengths)
   for part in trace_length.PARTS:
     scored = {item for item in items if parts[item] == part}
     test = f'Answer rho, {part} tercile'
-    rows += _clustered('Answer ρ by trace length', test, scored, questions, finals, scores, answer_pairs, spearman, rng)
+    cohort = f'answer/length/{part}'
+    rows += _clustered(
+      'Answer ρ by trace length', test, scored, questions, finals, scores, answer_pairs, spearman, cohort
+    )
   parts = trace_length.terciles(trace_lengths)
   plan_pairs = _pairs(('main', 'agentevals', 'openevals'), ('strands',))
   for part in trace_length.PARTS:
     scored = {trace for trace in traces if parts[trace] == part}
     test = f'Plan AUROC, {part} tercile'
-    rows += _clustered('Plan AUROC by trace length', test, scored, tasks, rewarded, pc, plan_pairs, auroc, rng)
-  rows += _length_rows(*claim_data, rng)
-  rows += _list_rows(multi_gold.read_inputs(lists_dir), rng)
+    rows += _clustered(
+      'Plan AUROC by trace length', test, scored, tasks, rewarded, pc, plan_pairs, auroc, f'plan/length/{part}'
+    )
+  rows += _length_rows(*claim_data)
+  rows += _list_rows(multi_gold.read_inputs(lists_dir))
   rows = [
     row for row in rows if {'main' if arm.startswith('main') else arm for arm in (row['a'], row['b'])} <= set(arms)
   ]
