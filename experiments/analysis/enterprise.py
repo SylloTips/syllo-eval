@@ -5,6 +5,7 @@ from itertools import combinations
 from pathlib import Path
 from statistics import mean
 from typing import Any
+from uuid import UUID
 
 import numpy as np
 
@@ -63,7 +64,7 @@ def read_labels(directory: Path) -> tuple[Votes, dict[str, Unit], dict[str, str]
   return dict(labels), traces, expected
 
 
-def read_annotations(directory: Path) -> tuple[dict[str, Votes], Votes]:
+def read_annotations(directory: Path, labels: Votes) -> tuple[dict[str, Votes], Votes]:
   lookup = json.loads((directory / 'lookup.json').read_text(encoding='utf-8'))
   humans: defaultdict[str, Votes] = defaultdict(dict)
   reviews: Votes = {}
@@ -76,10 +77,6 @@ def read_annotations(directory: Path) -> tuple[dict[str, Votes], Votes]:
     items = lookup[task]['items']
     if export['packet'] != lookup[task]['packet']:
       raise ValueError(f'{path.name} labels another packet than lookup.json describes')
-    decisions = {f'{item_id}/{decision}' for item_id, item in items.items() for decision in item['units']}
-    labelled = {entry['key'] for entry in export['entries'] if entry['label']}
-    if review is None and labelled != decisions:
-      raise ValueError(f'{path.name} labels {len(labelled & decisions)} of the {len(decisions)} decisions of {task}')
     found: defaultdict[str, dict[Unit, int]] = defaultdict(dict)
     for entry in export['entries']:
       if not entry['label']:
@@ -93,6 +90,9 @@ def read_annotations(directory: Path) -> tuple[dict[str, Votes], Votes]:
       found[measure][key] = vote
       if entry['flagged'] or item_id in (export.get('runFlags') or {}):
         flagged.add((measure, key))
+    for measure in ACTIONS if task == 'expected_actions' else (task,):
+      if review is None and found[measure].keys() != labels[measure].keys():
+        raise ValueError(f'{path.name} does not label exactly the {len(labels[measure])} decisions of {measure}')
     target = humans[annotator] if review is None else reviews
     if target.keys() & found.keys():
       raise ValueError(f'{path.name} is a second {task} file of {annotator if review is None else "the tie-break"}')
@@ -177,20 +177,19 @@ async def judge_units(
 ) -> dict[tuple[str, str, str], MetricComputation]:
   runs = sorted(await finished_runs(db_manager), key=lambda run: (run.start_time, run.id))
   units: dict[tuple[str, str, str], MetricComputation] = {}
+  stored: dict[tuple[str, UUID], Unit | None] = {}
   async with UnitOfWork(db_manager) as uow:
     for run in runs:
-      trace_ids = {
-        run_sample.id: run_sample.trace_id
-        for run_sample in await uow.evaluation_run_samples.list_by_evaluation_run(run.id)
-        if run_sample.status is EvaluationSampleStatus.COMPLETED
-      }
+      source = ((run.config or {}).get('compared_run_ids') or [str(run.id)])[0]
+      scored = {}
+      for run_sample in await uow.evaluation_run_samples.list_by_evaluation_run(run.id):
+        stored[(str(run.id), run_sample.sample_id)] = traces.get(run_sample.trace_id or '')
+        if run_sample.status is EvaluationSampleStatus.COMPLETED:
+          scored[run_sample.id] = stored.get((source, run_sample.sample_id))
       for computation in await uow.metric_computations.list_by_evaluation_run(run.id):
-        if computation.metric.endswith('_judge') and computation.evaluation_run_sample_id in trace_ids:
-          trace_id = (
-            trace_ids[computation.evaluation_run_sample_id] or _metadata(computation)['pairs'][0]['trace_ids'][0]
-          )
-          if trace_id in traces:
-            units[(computation.metric, *traces[trace_id])] = computation
+        unit = scored.get(computation.evaluation_run_sample_id)
+        if unit and computation.metric.endswith('_judge'):
+          units[(computation.metric, *unit)] = computation
   failed = [key for key, computation in units.items() if computation.status is MetricComputationStatus.FAILED]
   if failed:
     raise ValueError(f'{len(failed)} scores failed, such as {failed[0]}: score them again')
@@ -295,7 +294,7 @@ async def alignment(
   db_manager: DatabaseManager, configurations: Sequence[Configuration], arms: Collection[str], annotations_dir: Path
 ) -> list[dict[str, Any]]:
   labels, traces, _ = read_labels(annotations_dir)
-  humans, majority = read_annotations(annotations_dir)
+  humans, majority = read_annotations(annotations_dir, labels)
   judge, _ = judge_values(await judge_units(db_manager, traces))
   return alignment_rows(judge, humans, majority, labels)
 
@@ -304,7 +303,7 @@ async def scores(
   db_manager: DatabaseManager, configurations: Sequence[Configuration], arms: Collection[str], annotations_dir: Path
 ) -> list[dict[str, Any]]:
   labels, traces, expected = read_labels(annotations_dir)
-  humans, majority = read_annotations(annotations_dir)
+  humans, majority = read_annotations(annotations_dir, labels)
   _, judge = judge_values(await judge_units(db_manager, traces))
   catalog = json.loads(CATALOG.read_text(encoding='utf-8'))
   severity = {policy['id']: policy['severity'] for policies in catalog.values() for policy in policies}

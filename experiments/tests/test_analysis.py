@@ -526,7 +526,12 @@ class AnswersTest(unittest.TestCase):
     self.assertEqual(sum(row['statistic'] == 'ρ' and row['rater'] in humans for row in rows), 10)
 
 
-class EnterpriseTest(unittest.TestCase):
+class EnterpriseTest(unittest.IsolatedAsyncioTestCase):
+  KEYS: enterprise.Votes = {
+    'groundedness': {('r1', 'c1'): 0, ('r1', 'c2'): 0, ('r2', 'c1'): 0, ('r2', 'c2'): 0},
+    'regression_improvement': {('r1', 'pair'): 0, ('r2', 'pair'): 0},
+  }
+
   def _write(
     self, directory: Path, name: str, annotator: str, task: str, labels: dict[str, str], **fields: Any
   ) -> None:
@@ -553,10 +558,10 @@ class EnterpriseTest(unittest.TestCase):
       self._write(directory, 'g', 'A', 'groundedness', self._claims('i1/c1', 'i2/c1'))
       self._write(directory, 'g', 'B', 'groundedness', self._claims('i2/c1'))
       with self.assertRaisesRegex(ValueError, 'does not settle exactly'):
-        enterprise.read_annotations(directory)
+        enterprise.read_annotations(directory, self.KEYS)
 
       self._write(directory, 'ties', 'C', 'groundedness', {'i1/c1': 'Grounded'}, review='digest')
-      humans, majority = enterprise.read_annotations(directory)
+      humans, majority = enterprise.read_annotations(directory, self.KEYS)
       self.assertEqual(sorted(humans), ['A', 'B'])
       self.assertEqual(enterprise.comparable(majority)[('groundedness', 'ρ')], {('r1', ''): 1.0, ('r2', ''): 0.5})
       self.assertEqual(enterprise.comparable(majority)[('groundedness', 'κ')], {('r1', ''): False, ('r2', ''): True})
@@ -564,7 +569,7 @@ class EnterpriseTest(unittest.TestCase):
       for unsettled in ({'i2/c2': 'Grounded'}, {'i1/c1': 'Grounded', 'i2/c2': 'Grounded'}):
         self._write(directory, 'ties', 'C', 'groundedness', unsettled, review='digest')
         with self.assertRaisesRegex(ValueError, 'does not settle exactly'):
-          enterprise.read_annotations(directory)
+          enterprise.read_annotations(directory, self.KEYS)
 
   def test_a_flagged_run_takes_the_tie_break_even_when_the_annotators_agree(self) -> None:
     with tempfile.TemporaryDirectory() as folder:
@@ -572,20 +577,20 @@ class EnterpriseTest(unittest.TestCase):
         self._write(Path(folder), 'g', letter, 'groundedness', self._claims(), runFlags={'i1': 'unclear'})
       settled = {'i1/c1': 'Not grounded', 'i1/c2': 'Grounded'}
       self._write(Path(folder), 'ties', 'C', 'groundedness', settled, review='digest')
-      _, majority = enterprise.read_annotations(Path(folder))
+      _, majority = enterprise.read_annotations(Path(folder), self.KEYS)
     self.assertEqual(enterprise.by_run(majority['groundedness']), {'r1': {'c1': 1, 'c2': 0}, 'r2': {'c1': 0, 'c2': 0}})
 
   def test_a_chosen_answer_becomes_the_outcome_of_the_candidate_shown_there(self) -> None:
     with tempfile.TemporaryDirectory() as folder:
       labels = {'i1/pair': 'Answer 1', 'i2/pair': 'Answer 2'}
       self._write(Path(folder), 'r', 'A', 'regression_improvement', labels)
-      humans, _ = enterprise.read_annotations(Path(folder))
+      humans, _ = enterprise.read_annotations(Path(folder), self.KEYS)
     self.assertEqual(humans['A']['regression_improvement'], {('r1', 'pair'): 1, ('r2', 'pair'): 0})
 
   def test_refuses_another_packet_an_incomplete_file_and_a_second_file_of_one_annotator(self) -> None:
     cases: tuple[tuple[str, dict[str, Any], dict[str, str], str], ...] = (
       ('another packet', {'packet': 'q'}, self._claims(), 'A'),
-      ('labels 1 of the 4', {}, {'i1/c1': 'Grounded'}, 'A'),
+      ('does not label exactly the 4', {}, {'i1/c1': 'Grounded'}, 'A'),
       ('second groundedness file of A', {}, self._claims(), 'again'),
     )
     for message, fields, labels, name in cases:
@@ -594,7 +599,43 @@ class EnterpriseTest(unittest.TestCase):
           self._write(Path(folder), 'g', 'A', 'groundedness', self._claims())
         self._write(Path(folder), name, 'A', 'groundedness', labels, **fields)
         with self.assertRaisesRegex(ValueError, message):
-          enterprise.read_annotations(Path(folder))
+          enterprise.read_annotations(Path(folder), self.KEYS)
+
+  def test_refuses_annotations_of_a_part_of_the_runs_of_the_keys(self) -> None:
+    keys = {'groundedness': {**self.KEYS['groundedness'], ('r3', 'c1'): 0}}
+    with tempfile.TemporaryDirectory() as folder:
+      self._write(Path(folder), 'g', 'A', 'groundedness', self._claims())
+      with self.assertRaisesRegex(ValueError, 'does not label exactly the 5'):
+        enterprise.read_annotations(Path(folder), keys)
+
+  async def test_a_failed_consistency_score_stops_the_analysis_until_it_is_scored_again(self) -> None:
+    first, second, unrelated, failed, scored = runs = [_run(None, minutes=minute) for minute in range(5)]
+    sample = uuid4()
+    samples = {run.id: [_run_sample(sample)] for run in runs}
+    samples[first.id][0].trace_id, samples[second.id][0].trace_id = 't1', 't2'
+    unrelated.config = {'compared_run_ids': [str(uuid4()), str(uuid4())]}
+    failed.config = scored.config = {'compared_run_ids': [str(first.id), str(second.id)]}
+    metric = 'answer_consistency_judge'
+    units = {
+      first.id: [],
+      second.id: [],
+      unrelated.id: [_unit(samples[unrelated.id][0].id, metric, failure='timeout')],
+      failed.id: [_unit(samples[failed.id][0].id, metric, failure='timeout')],
+      scored.id: [_unit(samples[scored.id][0].id, metric, score=1.0)],
+    }
+    uow = mock.MagicMock()
+    uow.__aenter__.return_value = uow
+    uow.evaluation_run_samples.list_by_evaluation_run = mock.AsyncMock(side_effect=samples.get)
+    uow.metric_computations.list_by_evaluation_run = mock.AsyncMock(side_effect=units.get)
+    traces = {'t1': ('r1', 'first'), 't2': ('r1', 'second')}
+    with (
+      mock.patch.object(enterprise, 'UnitOfWork', return_value=uow),
+      mock.patch.object(enterprise, 'finished_runs', mock.AsyncMock(side_effect=[runs[:-1], runs])),
+    ):
+      with self.assertRaisesRegex(ValueError, '1 scores failed'):
+        await enterprise.judge_units(mock.Mock(), traces)
+      found = await enterprise.judge_units(mock.Mock(), traces)
+    self.assertEqual(found, {(metric, 'r1', 'first'): units[scored.id][0]})
 
   def test_rater_scores_follow_the_definitions_of_the_metrics(self) -> None:
     votes: enterprise.Votes = {

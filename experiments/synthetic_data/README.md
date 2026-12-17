@@ -225,11 +225,11 @@ They read `outputs/annotations/enterprise/`:
 | `keys/<task>.jsonl` | Each dataset's `key.jsonl`: `groundedness`, `citation_coverage`, `expected_actions`, `policy_compliance`, `answer_consistency` and `regression_improvement` |
 | any other `.json` file, in any folder | One export of the annotation site: one annotator's labels of one task, or the tie-break of one task, whose `review` is set |
 
-- **Checks:** an export of another packet, one that misses a decision, a missing or second file of one annotator for a
-  task, a tie-break that does not settle exactly the tied and flagged decisions, and a failed score stop the analysis.
-  A labelled run without a score stops `enterprise-alignment`.
-- **Scores used:** the runs are found by the trace ids of the keys. When a trace was scored more than once, the latest
-  score counts.
+- **Checks:** an export of another packet, one that does not label exactly the decisions of the keys, a missing or
+  second file of one annotator for a task, a tie-break that does not settle exactly the tied and flagged decisions, and
+  a failed score stop the analysis. A labelled run without a score stops `enterprise-alignment`.
+- **Scores used:** the runs are found by the trace ids of the keys, and a consistency run by the runs that it compared.
+  When a trace was scored more than once, the latest score counts.
 - **Majority:** each decision takes the label of more than half of its annotators. A tied or flagged decision takes the
   tie-break's label.
 - **`enterprise-scores`** gives Syllo-eval's mean score of each metric, and the same metric computed from each
