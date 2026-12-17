@@ -141,7 +141,7 @@ agent's steps: the expected answer is what each answer is checked against.
 answer and the two answers. A rough estimate is 2 to 3 minutes per question, so about 3.5 to 5 hours for the 100
 questions. A pilot on a few questions should measure it.
 
-**Protocol (proposed).** As for RQ1: several people label each question on their own, without seeing Syllo-eval's
+**Protocol.** Four people label each question on their own, without seeing Syllo-eval's
 scores. Each question's final choice is the majority. Another person settles ties and the questions that an annotator
 flags as unclear.
 

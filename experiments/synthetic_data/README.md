@@ -206,6 +206,42 @@ Then `syllo-eval consistency` compares the two runs of answer consistency, and `
 regression and improvement. Their cards give the commands. `consistency` calls the judge, so it needs the
 `--service-factory` too.
 
+## Comparing the scores with the annotations
+
+Two read-only analyses, run from `experiments/` on the database that holds the scored runs, compare Syllo-eval with
+the people who annotated them and with the generation labels of the keys. Four people labelled every run, and a fifth
+settled the ties.
+
+```bash
+PGOPTIONS='-c default_transaction_read_only=on' poetry run syllo-exp analyze enterprise-scores
+PGOPTIONS='-c default_transaction_read_only=on' poetry run syllo-exp analyze enterprise-alignment
+```
+
+They read `outputs/annotations/enterprise/`:
+
+| File | What it holds |
+|---|---|
+| `lookup.json` | The coordinator's map from the packets' item and decision ids to runs, traces and units, with each packet's SHA-256 |
+| `keys/<task>.jsonl` | Each dataset's `key.jsonl`: `groundedness`, `citation_coverage`, `expected_actions`, `policy_compliance`, `answer_consistency` and `regression_improvement` |
+| any other `.json` file, in any folder | One export of the annotation site: one annotator's labels of one task, or the tie-break of one task, whose `review` is set |
+
+- **Checks:** an export of another packet, one that misses a decision, a missing or second file of one annotator for a
+  task, a tie-break that does not settle exactly the tied and flagged decisions, and a failed score stop the analysis.
+  A labelled run without a score stops `enterprise-alignment`.
+- **Scores used:** the runs are found by the trace ids of the keys. When a trace was scored more than once, the latest
+  score counts.
+- **Majority:** each decision takes the label of more than half of its annotators. A tied or flagged decision takes the
+  tie-break's label.
+- **`enterprise-scores`** gives Syllo-eval's mean score of each metric, and the same metric computed from each
+  annotator's labels, their majority and the generation labels. The right action of a run always comes from the key.
+  Metrics that the annotations cannot give, such as `conflict_reporting_precision_context_judge`, show –. Answer
+  correctness is the mean over both versions.
+- **`enterprise-alignment`** gives Cohen's κ of Syllo-eval with each annotator, the majority (with a 95 % percentile
+  interval from 10,000 resamples of the runs) and the generation labels, next to the mean κ of the annotators with each
+  other and the κ of the majority with the generation labels. Groundedness and citation coverage compare whether an
+  answer has an unsupported claim, because Syllo-eval extracts its own claims; their second row is Spearman's ρ of the
+  share of supported claims. A policy that the judge cannot tell counts as a disagreement.
+
 ## The trace
 
 Every run comes from the same kind of agent. It searches its knowledge base, opens documents and calls tools, then
@@ -277,6 +313,6 @@ The tests are `tests/test_synthgen_framework.py` and `tests/test_synthgen_script
 - Times are invented and the traces have no token counts, so cost and latency metrics measure nothing real here.
 - The companies, documents and people are invented. Realistic as they are, they are not a sample of real deployments.
 
-The annotation packets come later: one self-contained HTML page per packet, like the RQ1 packets. They will show
-each run as its trace holds it, with its claim list for groundedness and citation coverage, and never the rest of
-the notes or the key. For the two datasets with two runs per question, a packet shows both answers of each question.
+The annotation packets show each run as its trace holds it, with its claim list for groundedness and citation coverage,
+and never the rest of the notes or the key. For the two datasets with two runs per question, a packet shows both
+answers of each question.

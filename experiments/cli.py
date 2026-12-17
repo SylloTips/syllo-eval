@@ -43,6 +43,7 @@ from analysis import (
   attribution,
   context_length,
   costs,
+  enterprise,
   growth,
   known_order,
   labels,
@@ -189,6 +190,19 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     (),
     'RQ3 Multi-gold retrieval: gold recall, false accepts, cost and time of each judge on the frozen 80- and '
     '320-document ERB lists, from the inputs in rq3/multi-gold.',
+  ),
+  'enterprise-scores': (
+    partial(enterprise.scores, annotations_dir=DEFAULT_OUTPUTS / 'annotations' / 'enterprise'),
+    enterprise.scores_table,
+    (),
+    "Business metrics: Syllo-eval's score of each metric on the synthetic runs, and the same metric from each "
+    "annotator's labels, their majority and the generation labels.",
+  ),
+  'enterprise-alignment': (
+    partial(enterprise.alignment, annotations_dir=DEFAULT_OUTPUTS / 'annotations' / 'enterprise'),
+    enterprise.alignment_table,
+    (),
+    'Business metrics: agreement of Syllo-eval with each annotator, their majority and the generation labels.',
   ),
   'significance': (
     partial(

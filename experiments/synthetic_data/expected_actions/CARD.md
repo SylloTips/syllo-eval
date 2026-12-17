@@ -147,7 +147,7 @@ When the three answers are no, the answer simply answers.
 yes-or-no decisions. A rough estimate is 2 to 4 minutes per run, so about 13 to 27 hours for the 400 runs. A pilot on
 a few runs should measure it.
 
-**Protocol (proposed).** As for RQ1: several people label each run on their own, without seeing Syllo-eval's scores.
+**Protocol.** Four people label each run on their own, without seeing Syllo-eval's scores.
 The final answer to each of the three questions is the majority. Another person settles ties and the runs that an
 annotator flags as unclear.
 
