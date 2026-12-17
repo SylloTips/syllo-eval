@@ -31,7 +31,7 @@ from syllo_eval.trace_semantics import (
   SpanSemantics,
 )
 
-from config import load_config
+from config import JudgeConfig, load_config
 from judge import ConfiguredTemperatureJudgeClient, build_chat_model
 from synthgen.otlp import SEARCH_SPAN
 
@@ -84,6 +84,17 @@ class SyntheticTraceAdapter:
     )
 
 
+class SyntheticJudgeClient(ConfiguredTemperatureJudgeClient):
+  def __init__(self, judge: JudgeConfig, config: LlmJudgeSettings):
+    self._chat_model = build_chat_model(judge, config.gemini)
+    super().__init__(
+      GeminiLlmJudgeClient(config.gemini, config.max_concurrent_requests, self._chat_model), judge.temperature
+    )
+
+  async def aclose(self) -> None:
+    await self._chat_model.async_client.aclose()
+
+
 def create_service(settings: Settings) -> EvaluationService:
   """The ``--service-factory`` of the synthetic runs: their adapter, and the judge of ``configs/models.yaml``."""
   judge = load_config().models.judge
@@ -96,10 +107,7 @@ def create_service(settings: Settings) -> EvaluationService:
   return EvaluationService(
     settings.model_copy(update={'llm_judge': llm_judge}),
     trace_adapters_by_name={ADAPTER_NAME: SyntheticTraceAdapter()},
-    judge_client_factory=lambda config: ConfiguredTemperatureJudgeClient(
-      GeminiLlmJudgeClient(config.gemini, config.max_concurrent_requests, build_chat_model(judge, config.gemini)),
-      judge.temperature,
-    ),
+    judge_client_factory=lambda config: SyntheticJudgeClient(judge, config),
   )
 
 

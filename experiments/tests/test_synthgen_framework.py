@@ -424,8 +424,11 @@ class ServiceFactoryTest(unittest.IsolatedAsyncioTestCase):
     client: Any = service._judge_client_factory(settings)
     with mock.patch.object(GeminiLlmJudgeClient, 'judge') as judge:
       await client.judge(LlmJudgeRequest(system_prompt='system', user_prompt='user', response_model=BaseModel))
-    await client.aclose()
+    chat_model = client._inner._chat_model
+    with mock.patch.object(type(chat_model.async_client), 'aclose') as close:
+      await client.aclose()
 
+    close.assert_awaited_once()
     self.assertEqual(judge.call_args.args[0].temperature, config.temperature)
     self.assertEqual((client.provider, client.models), (config.provider, (config.model,)))
     self.assertEqual(settings.max_concurrent_requests, config.max_concurrent_requests)
@@ -434,7 +437,6 @@ class ServiceFactoryTest(unittest.IsolatedAsyncioTestCase):
       ('key', config.timeout_seconds, config.max_retries),
     )
     self.assertEqual(settings.gemini.output_attempts, config.output_attempts)
-    chat_model = client._inner._chat_model
     self.assertEqual((chat_model.thinking_level, chat_model.client_args), ('high', None))
 
 
