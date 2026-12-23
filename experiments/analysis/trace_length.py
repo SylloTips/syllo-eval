@@ -138,7 +138,7 @@ async def trace_length(
   annotations_dir: Path,
   rewards_dir: Path,
 ) -> list[dict[str, Any]]:
-  wt = judge_runs(await finished_runs(db_manager), configurations, ('wt',))
+  wt = judge_runs(await finished_runs(db_manager), configurations, ('wt',), campaign=True)
   rows = []
   if set(arms) & set(answers.ARMS):
     erb = await trace_lengths(

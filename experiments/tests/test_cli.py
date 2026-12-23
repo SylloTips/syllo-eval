@@ -557,11 +557,13 @@ class DeepEvalCliTest(unittest.TestCase):
       source_run_id=self.source_run,
       metrics=['deepeval_precision', 'deepeval_answer'],
       max_concurrent_samples=1,
+      sample_ids=None,
       metadata={
         'step': f'deepeval:{self.source_run}:precision+answer',
         'configuration': 'wixqa/react/gpt',
         'arm': 'deepeval',
         'repetition': 1,
+        'judge': {'model': 'gemini-3.8-flash', 'temperature': 1.0, 'thinking_level': None},
       },
     )
     self.assertEqual(
@@ -577,6 +579,7 @@ class DeepEvalCliTest(unittest.TestCase):
       {
         'source_run_id': str(self.source_run),
         'deepeval_version': DEEPEVAL_VERSION,
+        'judge': {'model': 'gemini-3.8-flash', 'temperature': 1.0, 'thinking_level': None},
         'metrics': ['deepeval_precision', 'deepeval_answer'],
         'run_status': 'COMPLETED',
         'failed_units': {'deepeval_answer': {'invalid_output': 1}, 'deepeval_precision': {'misaligned': 1}},
@@ -694,6 +697,8 @@ class _BaselineCliTestCase(unittest.TestCase):
     self.unresolved_samples = AsyncMock()
     self.retry_samples = AsyncMock()
     self.environment = {'GOOGLE_API_KEY': 'test-key'}
+    self.traced: frozenset[UUID] = frozenset()
+    self.judge_configs: list[Any] = []
 
   def tearDown(self) -> None:
     self._directory.cleanup()
@@ -713,6 +718,7 @@ class _BaselineCliTestCase(unittest.TestCase):
 
     @asynccontextmanager
     async def fake_judge(config: Any, settings: Any, verdict_store: Path | None = None) -> AsyncIterator[object]:
+      self.judge_configs.append(config)
       yield self.judge
 
     uow = MagicMock()
@@ -723,7 +729,7 @@ class _BaselineCliTestCase(unittest.TestCase):
     )
     self.unresolved_samples = AsyncMock(return_value=self.unresolved)
     self.retry_samples = AsyncMock(return_value=self.retried)
-    collection_run = AsyncMock(return_value=SimpleNamespace(configuration=self.configuration))
+    collection_run = AsyncMock(return_value=SimpleNamespace(configuration=self.configuration, traced=self.traced))
     with ExitStack() as stack:
       stack.enter_context(patch.dict(os.environ, self.environment))
       for patcher in (
@@ -1036,6 +1042,47 @@ class OpenEvalsCliTest(_BaselineCliTestCase):
     self.assertEqual(status, 2)
     self.db_manager.health_check.assert_not_awaited()
     self.assertFalse(self.manifest.exists())
+
+  def test_another_judge_scores_the_listed_samples_as_its_own_arm_and_step(self) -> None:
+    self._finishing(EvaluationStatus.COMPLETED)
+    listed = [uuid4(), uuid4()]
+    self.traced = frozenset([*listed, uuid4()])
+    samples_file = Path(self._directory.name) / 'annotated.txt'
+    samples_file.write_text(''.join(f'{sample_id}\n' for sample_id in listed))
+    self.environment = {'OPENAI_API_KEY': 'test-key'}
+
+    args = ('--judge', 'qwen4', '--samples-file', str(samples_file), '--metrics', 'answer')
+    status, output = self._openevals(*args)
+
+    self.assertEqual(status, 0, output)
+    self.assertEqual(self.judge_configs[-1].model, 'qwen4-35b-a3b')
+    judge = {'model': 'qwen4-35b-a3b', 'temperature': 1.0, 'thinking_level': None, 'reasoning_effort': 'high'}
+    self.service.repeat_evaluation.assert_awaited_once_with(
+      source_run_id=self.source_run,
+      metrics=[self.METRIC],
+      max_concurrent_samples=None,
+      sample_ids=listed,
+      metadata={
+        'step': f'openevals:{self.source_run}:answer:annotated@qwen4',
+        'configuration': self.configuration.id,
+        'arm': 'openevals@qwen4',
+        'repetition': 1,
+        'judge': judge,
+      },
+    )
+
+  def test_a_listed_sample_without_a_trace_and_an_unknown_judge_are_refused(self) -> None:
+    samples_file = Path(self._directory.name) / 'annotated.txt'
+    samples_file.write_text(f'{uuid4()}\n')
+    self.environment = {'OPENAI_API_KEY': 'test-key'}
+
+    status, output = self._openevals('--judge', 'qwen4', '--samples-file', str(samples_file))
+    self.assertEqual(status, 1)
+    self.assertIn('without a trace in the source run', output)
+    with redirect_stderr(io.StringIO()) as errors:
+      self.assertEqual(self._openevals('--judge', 'missing')[0], 2)
+    self.assertIn("lists no judge 'missing'", errors.getvalue())
+    self.service.repeat_evaluation.assert_not_awaited()
 
 
 class PromptfooCliTest(_BaselineCliTestCase):

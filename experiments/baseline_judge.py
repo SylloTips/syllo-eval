@@ -22,7 +22,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import Runnable
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from syllo_eval.evaluation.judge import LlmJudgeRequest, LlmJudgeResponse, judge_metadata
@@ -33,6 +33,8 @@ from syllo_eval.infrastructure.exceptions import DataMappingError, ExternalServi
 from syllo_eval.infrastructure.llm_judge.base import LangChainLlmJudgeClient
 from syllo_eval.infrastructure.llm_judge.gemini import GeminiLlmJudgeClient
 from syllo_eval.model import MetricComputationStatus
+
+from judge import JudgeChatModel
 
 PROVIDER = 'gemini'
 
@@ -68,13 +70,14 @@ class BaselineJudge:
 
   def __init__(
     self,
-    chat_model: ChatGoogleGenerativeAI,
+    chat_model: JudgeChatModel,
     *,
     temperature: float,
     max_concurrent_requests: int,
     max_attempts: int,
   ):
     self.chat_model = chat_model.model_copy(update={'temperature': temperature})
+    self.provider = 'openai' if isinstance(chat_model, ChatOpenAI) else PROVIDER
     self._semaphore = asyncio.Semaphore(max_concurrent_requests)
     self._max_attempts = max_attempts
 
@@ -124,7 +127,7 @@ class BaselineJudge:
     self, raw: AIMessage, output: Output, usage: dict[str, int] | None, latency_seconds: float, attempts: int
   ) -> LlmJudgeResponse[Output]:
     return LlmJudgeResponse(
-      provider=PROVIDER,
+      provider=self.provider,
       model=raw.response_metadata.get('model_name') or self.chat_model.model,
       output=output,
       response_id=(

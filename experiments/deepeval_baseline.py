@@ -26,7 +26,6 @@ from deepeval.metrics import ContextualPrecisionMetric, ContextualRecallMetric, 
 from deepeval.metrics.base_metric import Verdict
 from deepeval.models import DeepEvalBaseLLM
 from deepeval.test_case import LLMTestCase, SingleTurnParams
-from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel
 
 from syllo_eval.evaluation.judge import LlmJudgeResponse, judge_metadata
@@ -42,12 +41,11 @@ from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judg
 from syllo_eval.evaluation.metrics.implementations.rag.contextual_recall_judge import ContextualRecallJudgment
 from syllo_eval.infrastructure.exceptions import DataMappingError, ExternalServiceError
 from syllo_eval.model import GroundTruth, MetricComputationStatus, Span
-from syllo_eval.settings import GeminiJudgeSettings
 
 from ablation_metrics import SEARCH_SPAN_TYPE, GoldClaimsContextualRecall
 from baseline_judge import NO_SYLLO_EVAL_JUDGE, BaselineJudge, misaligned_result, node_text, recorded_judge_calls
 from config import JudgeConfig
-from judge import build_chat_model
+from judge import JudgeChatModel, JudgeSettings, build_chat_model, close_chat_model
 
 # The baseline's metrics, keyed by the names the CLI selects them with.
 METRIC_KEYS = ('precision', 'recall', 'answer')
@@ -73,7 +71,7 @@ class DeepEvalJudge(DeepEvalBaseLLM):
 
   def __init__(
     self,
-    chat_model: ChatGoogleGenerativeAI,
+    chat_model: JudgeChatModel,
     *,
     temperature: float,
     max_concurrent_requests: int,
@@ -269,7 +267,7 @@ def deepeval_metrics(judge: DeepEvalJudge, *, output_token_limit: int) -> dict[s
 
 
 @asynccontextmanager
-async def open_deepeval_judge(config: JudgeConfig, settings: GeminiJudgeSettings) -> AsyncIterator[DeepEvalJudge]:
+async def open_deepeval_judge(config: JudgeConfig, settings: JudgeSettings) -> AsyncIterator[DeepEvalJudge]:
   """Yield the shared judge as DeepEval calls it: the model, temperature, concurrency and retries of ``config``."""
   chat_model = build_chat_model(config, settings)
   try:
@@ -280,4 +278,4 @@ async def open_deepeval_judge(config: JudgeConfig, settings: GeminiJudgeSettings
       max_attempts=config.max_retries,
     )
   finally:
-    await chat_model.async_client.aclose()
+    await close_chat_model(chat_model)

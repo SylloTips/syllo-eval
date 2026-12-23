@@ -24,7 +24,17 @@ import tempfile
 from pathlib import Path
 
 from agentevals_baseline import AgentEvalsTrajectoryAccuracy
-from analysis import answers, attribution, enterprise, multi_gold, plans, relevance, significance, trace_length
+from analysis import (
+  answers,
+  attribution,
+  enterprise,
+  judge_agreement,
+  multi_gold,
+  plans,
+  relevance,
+  significance,
+  trace_length,
+)
 from analysis.context_length import length_rows
 from analysis.costs import subtract_reused
 from analysis.known_order import order_rows
@@ -33,7 +43,7 @@ from analysis.power import RESAMPLES, SEED, bootstrap_p_value, holm, power_rows
 from analysis.rankings import ranking_rows
 from analysis.relevance import Decision, decisions, summary
 from analysis.retest import retest_rows
-from analysis.runs import judge_runs, latest_attempts, reportable_runs, rounded
+from analysis.runs import JUDGE, judge_runs, latest_attempts, reportable_runs, rounded
 from analysis.scores import LABELS, question_scores
 from analysis.scores import summary as score_summary
 from config import Configuration, JudgePrices
@@ -103,6 +113,21 @@ class JudgeRunsTest(unittest.TestCase):
     self.assertEqual([run.run_ids for run in found], [(react.id,), (react_sc.id,), (odr.id,)])
     self.assertEqual([run.reported for run in found], [True, True, False])
 
+  def test_a_second_judge_s_pilot_runs_are_left_out(self) -> None:
+    metadata = {'arm': 'main@qwen4', 'configuration': 'erb/react/gpt', 'repetition': 1}
+    pilots = [
+      _run({**metadata, 'step': 'judge:s:main:1@qwen4:pilot'}),
+      _run({**metadata, 'step': 'judge:s:main:1:precision:pilot@qwen4'}),
+    ]
+    full = _run({**metadata, 'step': 'judge:s:main:1:precision@qwen4'})
+    token = JUDGE.set('qwen4')
+    try:
+      (found,) = judge_runs([*pilots, full], CONFIGURATIONS, {'main'})
+    finally:
+      JUDGE.reset(token)
+
+    self.assertEqual(found.run_ids, (full.id,))
+
   def test_runs_on_a_pilot_dataset_are_left_out(self) -> None:
     pilot_dataset = uuid4()
     pilot_collection = _run(None)
@@ -134,6 +159,21 @@ class JudgeRunsTest(unittest.TestCase):
     (found,) = judge_runs([crgs, main], CONFIGURATIONS, {'main'})
 
     self.assertEqual((found.arm, found.run_ids), ('main', (main.id, crgs.id)))
+
+  def test_a_second_judge_s_runs_stand_for_their_arm_only_when_it_is_selected(self) -> None:
+    campaign = _run({'arm': 'main', 'configuration': 'erb/react/gpt', 'repetition': 1})
+    second = _run({'arm': 'main@qwen4', 'configuration': 'erb/react/gpt', 'repetition': 1})
+
+    (by_campaign,) = judge_runs([campaign, second], CONFIGURATIONS, {'main'})
+    token = JUDGE.set('qwen4')
+    try:
+      (by_second,) = judge_runs([campaign, second], CONFIGURATIONS, {'main'})
+      (still_campaign,) = judge_runs([campaign, second], CONFIGURATIONS, {'main'}, campaign=True)
+    finally:
+      JUDGE.reset(token)
+
+    self.assertEqual((by_campaign.run_ids, by_second.run_ids, by_second.arm), ((campaign.id,), (second.id,), 'main'))
+    self.assertEqual(still_campaign.run_ids, (campaign.id,))
 
   def test_runs_of_one_step_on_different_source_runs_are_an_error(self) -> None:
     metadata = {'arm': 'main', 'configuration': 'erb/react/gpt', 'repetition': 2}
@@ -465,6 +505,46 @@ class RetestTest(unittest.TestCase):
         ('AC', 'ρ', '1-3', 1, '–'),
         ('AC', 'ρ', '2-3', 1, '–'),
       ],
+    )
+
+
+class JudgeAgreementTest(unittest.IsolatedAsyncioTestCase):
+  async def test_compares_each_run_of_the_second_judge_with_the_campaign_s_first_pass_of_its_arm(self) -> None:
+    campaign = _run({'arm': 'main', 'configuration': 'erb/react/gpt', 'repetition': 1})
+    retest = _run({'arm': 'main', 'configuration': 'erb/react/gpt', 'repetition': 2})
+    unjudged = _run({'arm': 'sc', 'configuration': 'erb/react/gpt', 'repetition': 1})
+    second = _run({'arm': 'main@qwen4', 'configuration': 'erb/react/gpt', 'repetition': 1})
+    unreported = _run({'arm': 'main@qwen4', 'configuration': 'erb/odr/gpt', 'repetition': 1})
+    values = {
+      campaign.id: {('erb', 'CR'): {'a': 0.1, 'b': 0.5, 'c': 0.9}, ('erb', 'Attribution'): {'x': True, 'y': False}},
+      second.id: {
+        ('erb', 'CR'): {'a': 0.2, 'b': 0.4, 'c': 0.8, 'd': 0.3},
+        ('erb', 'Attribution'): {'x': True, 'y': False},
+        ('erb', 'AC'): {'a': 1.0},
+      },
+    }
+    read = mock.AsyncMock(side_effect=lambda db, run, gold: values[run.run_ids[0]])
+    with (
+      mock.patch.object(
+        judge_agreement,
+        'finished_runs',
+        mock.AsyncMock(return_value=[campaign, retest, unjudged, second, unreported]),
+      ),
+      mock.patch.object(judge_agreement, 'gold_documents', mock.AsyncMock(return_value={})),
+      mock.patch.object(judge_agreement, 'run_values', read),
+    ):
+      with self.assertRaisesRegex(ValueError, 'pass --judge'):
+        await judge_agreement.judge_agreement(mock.Mock(), CONFIGURATIONS, {'main', 'sc'})
+      token = JUDGE.set('qwen4')
+      try:
+        rows = await judge_agreement.judge_agreement(mock.Mock(), CONFIGURATIONS, {'main', 'sc'})
+      finally:
+        JUDGE.reset(token)
+
+    self.assertEqual({call.args[1].run_ids[0] for call in read.await_args_list}, {campaign.id, second.id})
+    self.assertEqual(
+      [(row['arm'], row['measure'], row['statistic'], row['items'], rounded(row['agreement'])) for row in rows],
+      [('main', 'Attribution', 'κ', 2, '1.000'), ('main', 'CR', 'ρ', 3, '1.000')],
     )
 
 
@@ -927,6 +1007,55 @@ class SignificanceTest(unittest.TestCase):
     after = significance.rq1_rows({'relevance/erb': {**published, 'promptfoo': arm() | extra}}, judged_only=False)
 
     self.assertEqual([row for row in after if 'promptfoo' not in (row['a'], row['b'])], before)
+
+  def test_rq1_compares_only_the_main_passes_a_second_judge_ran(self) -> None:
+    keys = [('erb/react/gpt', f'q{question}', f'd{item}') for question in range(6) for item in range(4)]
+    cells = {
+      arm: {key: Decision(UUID(int=0), key[2], (n + index) % 3 > 0, n % 2 == 0) for n, key in enumerate(keys)}
+      for index, arm in enumerate(('main1', 'sc', 'deepeval', 'openevals'))
+    }
+
+    token = JUDGE.set('qwen4')
+    try:
+      rows = significance.rq1_rows({'attribution/erb': cells}, judged_only=True)
+    finally:
+      JUDGE.reset(token)
+
+    self.assertEqual({row['a'] for row in rows} | {row['b'] for row in rows}, {'main1', 'sc', 'deepeval', 'openevals'})
+    with self.assertRaises(KeyError):
+      significance.rq1_rows({'attribution/erb': cells}, judged_only=True)
+
+  def test_a_second_judge_s_new_arm_without_every_label_pair_is_tested_on_its_own_questions(self) -> None:
+    rng = np.random.default_rng(2)
+    questions = [UUID(int=n) for n in range(12)]
+
+    def arm(kept: list[UUID]) -> dict[UUID, tuple[float, float, bool]]:
+      return {question: (float(rng.random()), float(n % 5), True) for n, question in enumerate(kept)}
+
+    published = {
+      configuration: {(name, 1): arm(questions) for name in ('main', 'sc', 'deepeval', 'openevals')}
+      for configuration in ('erb/react/gpt', 'erb/odr/gpt')
+    }
+    promptfoo = {'erb/react/gpt': arm(questions[:8]), 'erb/odr/gpt': arm(questions[:1])}
+    added = {('CR', 'erb'): {c: {**found, ('promptfoo', 1): promptfoo[c]} for c, found in published.items()}}
+    token = JUDGE.set('qwen4')
+    try:
+      with mock.patch.object(significance, 'RESAMPLES', 100):
+        before = significance._label_rows({('CR', 'erb'): published})
+        after = significance._label_rows(added)
+    finally:
+      JUDGE.reset(token)
+
+    own = [row for row in after if 'promptfoo' in (row['a'], row['b'])]
+    self.assertEqual([row for row in after if row not in own], before)
+    self.assertEqual({row['test'] for row in own}, {'CR ERB rho, promptfoo questions (9 of 24)'})
+    self.assertEqual(
+      [(row['a'], row['b']) for row in own], [(arm, 'promptfoo') for arm in ('main', 'sc', 'deepeval', 'openevals')]
+    )
+    self.assertTrue(np.isfinite([row[key] for row in own for key in ('va', 'vb', 'diff')]).all())
+    with mock.patch.object(significance, 'LABEL_TESTS', ((('CR', 'erb'), 'CR ERB rho'),)):
+      with self.assertRaisesRegex(ValueError, 'promptfoo has no CR ERB rho pair'):
+        significance._label_rows(added)
 
 
 class MultiGoldTest(unittest.TestCase):

@@ -235,6 +235,11 @@ class ExperimentConfigTest(unittest.TestCase):
     )
     self.assertEqual(set(config.tau2.agent_llm_args), {'gpt', 'deepseek'})
     self.assertEqual((config.odr.search_api, config.odr.allow_clarification), ('none', False))
+    # The judge-model ablation's judge gets the requests of the judge: the same output limit and attempts.
+    qwen = config.models.judges['qwen4']
+    self.assertEqual((qwen.provider, qwen.reasoning_effort, qwen.temperature), ('openai', 'high', 1.0))
+    judge = config.models.judge
+    self.assertEqual((qwen.output_token_limit, qwen.output_attempts), (judge.output_token_limit, judge.output_attempts))
     with self.assertRaises(KeyError):
       config.configuration('missing')
 

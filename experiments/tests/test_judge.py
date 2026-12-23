@@ -18,7 +18,7 @@ from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judg
 from syllo_eval.evaluation.plan_executor import sample_cache
 from syllo_eval.infrastructure.llm_judge.gemini import GeminiLlmJudgeClient
 from syllo_eval.model import MetricComputationStatus
-from syllo_eval.settings import GeminiJudgeSettings
+from syllo_eval.settings import GeminiJudgeSettings, OpenAIJudgeSettings
 from ablation_metrics import SEARCH_SPAN_TYPE, GoldClaimsContextualRecall
 from benchmarks.common import Claim
 from config import JudgeConfig
@@ -326,6 +326,26 @@ class OpenJudgeClientTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(kwargs['timeout'], 300)
     self.assertEqual(kwargs['thinking_level'], 'low')
     chat_model.async_client.aclose.assert_awaited_once()
+
+  async def test_an_openai_compatible_judge_gets_the_schema_as_structured_output_as_gemini_does(self) -> None:
+    config = _judge_config(
+      provider='openai', base_url='http://127.0.0.1:8091/v1', reasoning_effort='high', thinking_level=None
+    )
+    with patch('judge.LangChainLlmJudgeClient') as client_class:
+      async with open_judge_client(config, OpenAIJudgeSettings(api_key='test-key')) as client:
+        self.assertIsInstance(client, ReusingJudgeClient)
+
+    kwargs = client_class.call_args.kwargs
+    self.assertEqual(
+      (kwargs['provider_name'], kwargs['model'], kwargs['structured_output_method'], kwargs['output_attempts']),
+      ('openai', 'judge-1', 'json_schema', 3),
+    )
+    chat_model = kwargs['chat_model']
+    self.assertEqual(
+      (chat_model.openai_api_base, chat_model.reasoning_effort, chat_model.max_retries, chat_model.request_timeout),
+      ('http://127.0.0.1:8091/v1', 'high', 7, 300),
+    )
+    self.assertTrue(chat_model.root_async_client.is_closed())
 
 
 if __name__ == '__main__':

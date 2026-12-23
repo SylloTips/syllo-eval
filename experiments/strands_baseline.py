@@ -42,8 +42,9 @@ from pathlib import Path
 from typing import Any
 
 from google.genai import errors, types
-from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_google_genai.chat_models import _handle_client_error
+from langchain_openai import ChatOpenAI
+from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, ConfigDict, JsonValue
 from pydantic_settings import SettingsConfigDict
 
@@ -59,11 +60,11 @@ from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge impo
 from syllo_eval.evaluation.metrics.implementations.plan.correctness_judge import PlanCorrectnessJudgeMetric
 from syllo_eval.infrastructure.exceptions import JudgeOutputError
 from syllo_eval.model import GroundTruth, MetricComputationStatus, Span
-from syllo_eval.settings import EnvSettings, GeminiJudgeSettings
+from syllo_eval.settings import EnvSettings
 
 from baseline_judge import NO_SYLLO_EVAL_JUDGE, PROVIDER, BaselineJudge, record_judge_calls, recorded_judge_calls
 from config import EXPERIMENTS_DIR, Benchmark, JudgeConfig
-from judge import build_chat_model
+from judge import JudgeChatModel, JudgeSettings, build_chat_model, close_chat_model
 from judge_worker import JudgeWorker, WorkerError, open_worker
 
 RUNTIME_DIR = EXPERIMENTS_DIR / 'strands_runtime'
@@ -146,7 +147,7 @@ class StrandsJudge:
 
   def __init__(
     self,
-    chat_model: ChatGoogleGenerativeAI,
+    chat_model: JudgeChatModel,
     *,
     worker: StrandsWorker,
     temperature: float,
@@ -158,17 +159,23 @@ class StrandsJudge:
     self._judge = BaselineJudge(
       chat_model, temperature=temperature, max_concurrent_requests=max_concurrent_requests, max_attempts=max_attempts
     )
-    self._client = chat_model.async_client
     self._model_name = chat_model.model
-    # LangChain gives each call the model's timeout, in milliseconds, and its retries as the client's attempts.
-    self._http_options = types.HttpOptions(
-      timeout=None if chat_model.timeout is None else int(chat_model.timeout * 1000),
-      retry_options=types.HttpRetryOptions(attempts=chat_model.max_retries),
-    )
     params: dict[str, JsonValue] = {'temperature': temperature}
-    if thinking_level is not None:
-      params['thinking_config'] = {'thinking_level': thinking_level}
     self._model: dict[str, JsonValue] = {'model_id': chat_model.model, 'params': params}
+    self._openai = chat_model.root_async_client if isinstance(chat_model, ChatOpenAI) else None
+    if isinstance(chat_model, ChatOpenAI):
+      if chat_model.reasoning_effort is not None:
+        params['reasoning_effort'] = chat_model.reasoning_effort
+      self._model['stream'] = False
+    else:
+      self._client = chat_model.async_client
+      # LangChain gives each call the model's timeout, in milliseconds, and its retries as the client's attempts.
+      self._http_options = types.HttpOptions(
+        timeout=None if chat_model.timeout is None else int(chat_model.timeout * 1000),
+        retry_options=types.HttpRetryOptions(attempts=chat_model.max_retries),
+      )
+      if thinking_level is not None:
+        params['thinking_config'] = {'thinking_level': thinking_level}
     self._worker = worker
     self._max_calls = max_calls
 
@@ -189,7 +196,9 @@ class StrandsJudge:
       return {'response': reply}
 
     try:
-      message = await self._worker.run_check({'evaluator': evaluator, 'case': case, 'model': self._model}, answer)
+      message = await self._worker.run_check(
+        {'evaluator': evaluator, 'case': case, 'model': self._model, 'openai': self._openai is not None}, answer
+      )
     except _NoVerdict as limit:
       reason = str(limit)
     except BaseException:
@@ -206,10 +215,12 @@ class StrandsJudge:
     *answered, last = responses
     record_judge_calls(answered)
     message_text = f'Strands found no verdict in {len(responses)} judge calls: {reason}'
-    raise JudgeOutputError(PROVIDER, message_text, usage=last.usage)
+    raise JudgeOutputError(last.provider, message_text, usage=last.usage)
 
   async def _judged(self, request: Mapping[str, Any]) -> tuple[LlmJudgeResponse[StrandsReply], dict[str, Any]]:
     """Send a request that Strands formatted to the shared judge model: the call, and its response for Strands."""
+    if self._openai is not None:
+      return await self._judged_openai(self._openai, request)
     contents = [types.Content.model_validate(content) for content in request['contents']]
     config = types.GenerateContentConfig.model_validate(request['config'])
     config.http_options = self._http_options
@@ -225,6 +236,21 @@ class StrandsJudge:
     )
     exclude = {'sdk_http_response', 'automatic_function_calling_history', 'parsed'}
     return call, response.model_dump(mode='json', exclude_none=True, exclude=exclude)
+
+  async def _judged_openai(
+    self, client: Any, request: Mapping[str, Any]
+  ) -> tuple[LlmJudgeResponse[StrandsReply], dict[str, Any]]:
+    response, latency_seconds, attempts = await self._judge.call(lambda: client.chat.completions.create(**request))
+    call = LlmJudgeResponse(
+      provider='openai',
+      model=response.model or self._model_name,
+      output=_openai_reply(response),
+      response_id=response.id,
+      usage=openai_usage(response),
+      latency_seconds=latency_seconds,
+      attempts=attempts,
+    )
+    return call, response.model_dump(mode='json', exclude_none=True)
 
   async def _generate(
     self, contents: list[types.Content], config: types.GenerateContentConfig
@@ -252,6 +278,31 @@ def gemini_usage(response: types.GenerateContentResponse) -> dict[str, int] | No
   if thoughts:
     usage['reasoning_tokens'] = thoughts
   return usage if any(usage.values()) else None
+
+
+def openai_usage(response: ChatCompletion) -> dict[str, int] | None:
+  usage = response.usage
+  if usage is None:
+    return None
+  counts = {
+    'input_tokens': usage.prompt_tokens,
+    'output_tokens': usage.completion_tokens,
+    'total_tokens': usage.total_tokens,
+    'cached_input_tokens': usage.prompt_tokens_details and usage.prompt_tokens_details.cached_tokens,
+    'reasoning_tokens': usage.completion_tokens_details and usage.completion_tokens_details.reasoning_tokens,
+  }
+  return {key: value for key, value in counts.items() if isinstance(value, int)} or None
+
+
+def _openai_reply(response: ChatCompletion) -> StrandsReply:
+  message = response.choices[0].message if response.choices else None
+  tool_calls = (message.tool_calls or []) if message is not None else []
+  return StrandsReply(
+    text=(message.content or '') if message is not None else '',
+    tool_calls=[
+      {'name': call.function.name, 'args': call.function.arguments} for call in tool_calls if call.type == 'function'
+    ],
+  )
 
 
 def _reply(response: types.GenerateContentResponse) -> StrandsReply:
@@ -411,7 +462,7 @@ def strands_metrics(
 
 
 @asynccontextmanager
-async def open_strands_judge(config: JudgeConfig, settings: GeminiJudgeSettings) -> AsyncIterator[StrandsJudge]:
+async def open_strands_judge(config: JudgeConfig, settings: JudgeSettings) -> AsyncIterator[StrandsJudge]:
   """Yield the shared judge as Strands calls it, with a running worker: the model, temperature, thinking level,
   concurrency and retries of ``config``, ``config.output_attempts`` judge calls per check, and the Python of
   ``StrandsWorkerSettings``."""
@@ -428,4 +479,4 @@ async def open_strands_judge(config: JudgeConfig, settings: GeminiJudgeSettings)
         max_calls=config.output_attempts,
       )
   finally:
-    await chat_model.async_client.aclose()
+    await close_chat_model(chat_model)

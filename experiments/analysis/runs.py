@@ -1,5 +1,6 @@
 from collections import defaultdict
 from collections.abc import Collection, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
@@ -20,6 +21,7 @@ from config import PILOT_SUFFIX, Configuration
 from judge import JUDGE_OUTCOMES
 
 REPORTED_AGENTS = frozenset({'react', 'smolagents', 'deepagents'})
+JUDGE: ContextVar[str | None] = ContextVar('judge', default=None)
 _PAGE_SIZE = 500
 
 
@@ -56,19 +58,22 @@ def reportable_runs(runs: Sequence[EvaluationRun], pilot_datasets: Collection[UU
 
 
 def judge_runs(
-  runs: Sequence[EvaluationRun], configurations: Sequence[Configuration], arms: Collection[str]
+  runs: Sequence[EvaluationRun], configurations: Sequence[Configuration], arms: Collection[str], campaign: bool = False
 ) -> list[JudgeRun]:
   by_id = {configuration.id: configuration for configuration in configurations}
   chains: defaultdict[tuple[str, str, int], list[EvaluationRun]] = defaultdict(list)
   sources: defaultdict[tuple[str, str, int], set[UUID]] = defaultdict(set)
+  judge = None if campaign else JUDGE.get()
   for run in runs:
     metadata = run.metadata or {}
     arm, step, source = metadata.get('arm'), metadata.get('step'), run.source_run_id
+    if judge and isinstance(arm, str):
+      arm = arm.removesuffix(f'@{judge}') if arm.endswith(f'@{judge}') else None
     if arm == 'crgs':
       arm = 'main'
     if source is None or not isinstance(arm, str) or arm not in arms:
       continue
-    if isinstance(step, str) and step.endswith(':pilot'):
+    if isinstance(step, str) and (step.endswith(':pilot') or step.rsplit('@', 1)[0].endswith(':pilot')):
       continue
     configuration_id, repetition = metadata.get('configuration'), metadata.get('repetition')
     if not isinstance(configuration_id, str) or not isinstance(repetition, int):

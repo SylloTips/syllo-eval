@@ -132,6 +132,18 @@ class OpenEvalsJudgeTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(response.usage, USAGE)
     self.assertEqual(response.attempts, 1)
 
+  async def test_an_openai_compatible_judge_gets_the_schema_as_a_forced_tool_call(self) -> None:
+    chat = FakeChatModel(verdict(True, 'Accurate.'))
+
+    with patch('openevals_baseline.ChatOpenAI', FakeChatModel), recorded_judge_calls():
+      output = (
+        await openevals_judge(chat).with_structured_output(SCHEMA).ainvoke([{'role': 'user', 'content': 'Grade.'}])
+      )
+
+    self.assertEqual(output, {'reasoning': 'Accurate.', 'score': True})
+    [call] = chat.calls
+    self.assertEqual((call['schema'], call['method']), (SCHEMA, 'function_calling'))
+
   def test_refuses_any_output_but_the_default_one(self) -> None:
     continuous = {**SCHEMA, 'properties': {**SCHEMA['properties'], 'score': {'type': 'number'}}}
     without_reasoning = {**SCHEMA, 'properties': {'score': {'type': 'boolean'}}, 'required': ['score']}

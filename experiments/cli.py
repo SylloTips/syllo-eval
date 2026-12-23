@@ -19,6 +19,10 @@ import httpx
 import psycopg
 
 from syllo_eval.evaluation.metrics.contracts import EvaluationMetric
+from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
+from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judge import (
+  ContextualPrecisionDocumentJudgeMetric,
+)
 from syllo_eval.evaluation.metrics.implementations.rag.contextual_recall_judge import BaseContextualRecallJudgeMetric
 from syllo_eval.infrastructure import DatabaseManager
 from syllo_eval.infrastructure.arize import PhoenixClient
@@ -45,6 +49,7 @@ from analysis import (
   costs,
   enterprise,
   growth,
+  judge_agreement,
   known_order,
   labels,
   multi_gold,
@@ -57,6 +62,7 @@ from analysis import (
   significance,
   trace_length,
 )
+from analysis.runs import JUDGE
 from benchmarks import orbitals_claims
 from benchmarks import steps as benchmark_steps
 from benchmarks.download import FetchInProgressError, PinnedFileMismatchError
@@ -76,7 +82,7 @@ from deepeval_baseline import DEEPEVAL_VERSION, METRIC_KEYS, deepeval_metrics, o
 from indexing import pipeline as index_pipeline
 from indexing.embedding import AzureFoundrySettings, Embedder, EmbeddingError, open_embedding_client
 from indexing.vector_store import QdrantSettings, VectorStore, VectorStoreError, open_search_index, open_vector_store
-from judge import ARMS, JUDGE_OUTCOMES, judge_metrics, open_judge_client
+from judge import ARMS, JUDGE_OUTCOMES, JudgeSettings, judge_metrics, judge_settings, open_judge_client
 from manifest import Manifest, StepStatus
 from openevals_baseline import METRIC_KEYS as OPENEVALS_METRIC_KEYS
 from openevals_baseline import OPENEVALS_VERSION, OpenEvalsJudge, open_openevals_judge, openevals_metrics
@@ -131,6 +137,13 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     retest.table,
     retest.ARMS,
     'RQ1 Retest: mean pairwise agreement of the three main passes, κ for decisions and ρ for scores.',
+  ),
+  'judge-agreement': (
+    judge_agreement.judge_agreement,
+    judge_agreement.table,
+    judge_agreement.ARMS,
+    'Robustness to the judge: agreement of a second judge (--judge) with the campaign judge, first pass of each, '
+    'κ for decisions and ρ for scores.',
   ),
   'scores': (
     scores.scores,
@@ -432,7 +445,10 @@ def build_parser() -> argparse.ArgumentParser:
   judge.add_argument(
     '--repetition', type=int, choices=(1, 2, 3), default=1, help='Pass of the main arm: 2 and 3 are the retests.'
   )
-  judge.add_argument('--recall-only', action='store_true', help="Score only the arm's contextual recall.")
+  only = judge.add_mutually_exclusive_group()
+  only.add_argument('--recall-only', action='store_true', help="Score only the arm's contextual recall.")
+  only.add_argument('--answer-only', action='store_true', help="Score only the arm's answer correctness.")
+  only.add_argument('--precision-only', action='store_true', help="Score only the arm's contextual precision.")
   scope = judge.add_mutually_exclusive_group()
   scope.add_argument('--pilot', action='store_true', help="Score only the benchmark's pilot samples (judge.yaml).")
   scope.add_argument(
@@ -446,6 +462,13 @@ def build_parser() -> argparse.ArgumentParser:
   judge.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
   judge.add_argument('--data-dir', type=Path, default=DATA_DIR, help='Folder of the converted benchmarks.')
   judge.add_argument('--manifest', type=Path, default=DEFAULT_MANIFEST, help='Manifest JSONL file.')
+  for command in (deepeval, agentevals, openevals, promptfoo, strands, judge):
+    command.add_argument(
+      '--judge', metavar='NAME', help='Judge of the judge-model ablation (models.yaml judges); default: the judge.'
+    )
+    command.add_argument(
+      '--samples-file', type=Path, help='Score only the traced samples this file lists, one sample id per line.'
+    )
 
   search = commands.add_parser(
     'search-server',
@@ -528,9 +551,15 @@ def build_parser() -> argparse.ArgumentParser:
       )
     else:
       command.set_defaults(arms=())
+    if arms and name != 'costs':
+      command.add_argument(
+        '--judge', help='Analyze the runs of a second judge, recorded as <arm>@JUDGE (default: the campaign judge).'
+      )
+    else:
+      command.set_defaults(judge=None)
     command.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
     command.add_argument(
-      '--output', type=Path, default=DEFAULT_OUTPUTS / 'analysis' / f'{name}.json', help='JSON file of the rows.'
+      '--output', type=Path, help='JSON file of the rows (default: outputs/analysis/<table>[@JUDGE].json).'
     )
   return parser
 
@@ -603,6 +632,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 async def _analyze(args: argparse.Namespace) -> int:
   compute, table, *_ = _ANALYSES[args.analysis]
   config = load_config(args.config_dir)
+  JUDGE.set(args.judge)
+  output = args.output or DEFAULT_OUTPUTS / 'analysis' / f'{args.analysis}{f"@{args.judge}" if args.judge else ""}.json'
   try:
     if args.analysis == 'multi-gold':
       rows = compute(prices=config.models.judge.prices)
@@ -615,10 +646,10 @@ async def _analyze(args: argparse.Namespace) -> int:
   except (ValueError, PersistenceError, psycopg.Error) as error:
     print(f'analyze: failed: {type(error).__name__}: {error}', file=sys.stderr)
     return 1
-  args.output.parent.mkdir(parents=True, exist_ok=True)
-  args.output.write_text(json.dumps(rows, indent=2) + '\n')
+  output.parent.mkdir(parents=True, exist_ok=True)
+  output.write_text(json.dumps(rows, indent=2) + '\n')
   print('\n'.join(table(rows)))
-  print(f'Rows written to {args.output}')
+  print(f'Rows written to {output}')
   return 0
 
 
@@ -1044,23 +1075,27 @@ async def _collect(args: argparse.Namespace) -> int:
 async def _score_with_deepeval(args: argparse.Namespace) -> int:
   """Repeat the source run with the selected DeepEval metrics; the manifest records the step and the run it made."""
   config = load_config(args.config_dir)
-  judge_config = config.models.judge
   load_environment()
-  settings, judge_settings = Settings(), GeminiJudgeSettings()
-  if judge_settings.api_key is None:
-    print('The judge needs GOOGLE_API_KEY.', file=sys.stderr)
+  settings = Settings()
+  if (judge_setup := _judge_setup(config, args)) is None:
     return 2
+  judge_config, judge_settings = judge_setup
   keys = [key for key in METRIC_KEYS if key in args.metrics]
-  step = f'deepeval:{args.source_run}:{"+".join(keys)}'
+  step = _ablation_step(f'deepeval:{args.source_run}:{"+".join(keys)}', args)
   manifest = Manifest(args.manifest)
-  details: dict[str, Any] = {'source_run_id': str(args.source_run), 'deepeval_version': DEEPEVAL_VERSION}
+  details: dict[str, Any] = {
+    'source_run_id': str(args.source_run),
+    'deepeval_version': DEEPEVAL_VERSION,
+    'judge': _judge_fields(judge_config, ('model', 'temperature', 'thinking_level')),
+  }
   run_ids: tuple[UUID, ...] = ()
   try:
     async with open_database(settings) as db_manager, open_deepeval_judge(judge_config, judge_settings) as judge:
       # The service's own check raises a bare RuntimeError; this one is recorded like any other database error.
       if not await db_manager.health_check():
         raise DatabaseConnectionError('Database health check failed')
-      configuration = (await _collection_run(db_manager, config, args.source_run)).configuration
+      source = await _collection_run(db_manager, config, args.source_run)
+      configuration = source.configuration
       metrics = [deepeval_metrics(judge, output_token_limit=judge_config.output_token_limit)[key] for key in keys]
       details['metrics'] = [metric.name for metric in metrics]
       async with build_service(settings, db_manager, metrics=metrics) as service:
@@ -1068,7 +1103,14 @@ async def _score_with_deepeval(args: argparse.Namespace) -> int:
           source_run_id=args.source_run,
           metrics=[metric.name for metric in metrics],
           max_concurrent_samples=args.max_concurrent_samples,
-          metadata={'step': step, 'configuration': configuration.id, 'arm': 'deepeval', 'repetition': 1},
+          sample_ids=_listed_samples(args.samples_file, source) if args.samples_file else None,
+          metadata={
+            'step': step,
+            'configuration': configuration.id,
+            'arm': _ablation_arm('deepeval', args),
+            'repetition': 1,
+            'judge': details['judge'],
+          },
         )
         run_ids = (handle.run.id,)
         # A crash past this point leaves the step started, with the run it made.
@@ -1196,7 +1238,7 @@ async def _score_with_baseline[Judge](
   arm: str,
   step: str,
   versions: Mapping[str, str],
-  open_judge: Callable[[JudgeConfig, GeminiJudgeSettings], AbstractAsyncContextManager[Judge]],
+  open_judge: Callable[[JudgeConfig, JudgeSettings], AbstractAsyncContextManager[Judge]],
   metrics_for: Callable[[Configuration, Judge, int], list[EvaluationMetric]],
   judge_fields: Sequence[str] = ('model', 'temperature', 'thinking_level'),
 ) -> int:
@@ -1208,14 +1250,14 @@ async def _score_with_baseline[Judge](
   samples of the step's latest attempt, and a retry that resolves them all completes the step.
   """
   config = load_config(args.config_dir)
-  judge_config = config.models.judge
   load_environment()
-  settings, judge_settings = Settings(), GeminiJudgeSettings()
-  if judge_settings.api_key is None:
-    print('The judge needs GOOGLE_API_KEY.', file=sys.stderr)
+  settings = Settings()
+  if (judge_setup := _judge_setup(config, args)) is None:
     return 2
+  judge_config, judge_settings = judge_setup
   manifest = Manifest(args.manifest)
-  base_step = step
+  base_step = step = _ablation_step(step, args)
+  arm = _ablation_arm(arm, args)
   chain = _step_chain(manifest, base_step)
   if args.retry:
     # As in `judge`: retrying the latest attempt leaves every other sample's latest attempt resolved.
@@ -1227,7 +1269,7 @@ async def _score_with_baseline[Judge](
   details: dict[str, Any] = {
     'source_run_id': str(args.source_run),
     **versions,
-    'judge': judge_config.model_dump(include=set(judge_fields)),
+    'judge': _judge_fields(judge_config, judge_fields),
   }
   run_ids: tuple[UUID, ...] = ()
   try:
@@ -1235,15 +1277,17 @@ async def _score_with_baseline[Judge](
       # The service's own check raises a bare RuntimeError; this one is recorded like any other database error.
       if not await db_manager.health_check():
         raise DatabaseConnectionError('Database health check failed')
-      configuration = (await _collection_run(db_manager, config, args.source_run)).configuration
+      source = await _collection_run(db_manager, config, args.source_run)
+      configuration = source.configuration
       metrics = metrics_for(configuration, judge, judge_config.output_token_limit)
       metric_names = [metric.name for metric in metrics]
       details.update(configuration=configuration.id, metrics=metric_names)
-      sample_ids = (
-        await _retry_samples(db_manager, args.retry, args.source_run, metric_names, judge=details['judge'])
-        if args.retry
-        else None
-      )
+      if args.retry:
+        sample_ids: list[UUID] | None = await _retry_samples(
+          db_manager, args.retry, args.source_run, metric_names, judge=details['judge']
+        )
+      else:
+        sample_ids = _listed_samples(args.samples_file, source) if args.samples_file else None
       async with build_service(settings, db_manager, metrics=metrics) as service:
         handle = await service.repeat_evaluation(
           source_run_id=args.source_run,
@@ -1292,16 +1336,21 @@ async def _judge(args: argparse.Namespace) -> int:
   if args.repetition != 1 and args.arm != 'main':
     print('judge: only the main arm has repetitions', file=sys.stderr)
     return 2
+  if args.pilot and args.samples_file:
+    print('judge: --pilot and --samples-file each choose the samples; pass one', file=sys.stderr)
+    return 2
   config = load_config(args.config_dir)
-  judge_config = config.models.judge
   load_environment()
   configure_logging(LoggingSettings.from_env())
-  settings, judge_settings = Settings(), GeminiJudgeSettings()
-  if judge_settings.api_key is None:
-    print('The judge needs GOOGLE_API_KEY.', file=sys.stderr)
+  settings = Settings()
+  if (judge_setup := _judge_setup(config, args)) is None:
     return 2
+  judge_config, judge_settings = judge_setup
   manifest = Manifest(args.manifest)
-  base_step = f'judge:{args.source_run}:{args.arm}:{args.repetition}' + (':recall' if args.recall_only else '')
+  only = (
+    ':recall' if args.recall_only else ':answer' if args.answer_only else ':precision' if args.precision_only else ''
+  )
+  base_step = _ablation_step(f'judge:{args.source_run}:{args.arm}:{args.repetition}{only}', args)
   chain = _step_chain(manifest, base_step)
   step = base_step
   if args.pilot:
@@ -1316,7 +1365,7 @@ async def _judge(args: argparse.Namespace) -> int:
     step = f'{base_step}:retry-{sum(name.startswith(f"{base_step}:retry-") for name in manifest.latest()) + 1}'
   details: dict[str, Any] = {
     'source_run_id': str(args.source_run),
-    'judge': judge_config.model_dump(include={'model', 'temperature', 'thinking_level', 'output_attempts'}),
+    'judge': _judge_fields(judge_config, ('model', 'temperature', 'thinking_level', 'output_attempts')),
   }
   run_ids: tuple[UUID, ...] = ()
   try:
@@ -1342,11 +1391,19 @@ async def _judge(args: argparse.Namespace) -> int:
       )
       if args.recall_only:
         metrics = [metric for metric in metrics if isinstance(metric, BaseContextualRecallJudgeMetric)]
+      if args.answer_only:
+        metrics = [metric for metric in metrics if isinstance(metric, AnswerCorrectnessJudgeMetric)]
+      if args.precision_only:
+        metrics = [metric for metric in metrics if isinstance(metric, ContextualPrecisionDocumentJudgeMetric)]
       if not metrics:
         raise ValueError(f'the {args.arm} arm does not apply to {configuration.benchmark}')
       metric_names = [metric.name for metric in metrics]
       if args.retry:
-        sample_ids: list[UUID] | None = await _retry_samples(db_manager, args.retry, args.source_run, metric_names)
+        sample_ids: list[UUID] | None = await _retry_samples(
+          db_manager, args.retry, args.source_run, metric_names, judge=details['judge']
+        )
+      elif args.samples_file:
+        sample_ids = _listed_samples(args.samples_file, source)
       else:
         sample_ids = await _scoped_samples(db_manager, config, source, args)
       details.update(
@@ -1364,7 +1421,7 @@ async def _judge(args: argparse.Namespace) -> int:
           metadata={
             'step': step,
             'configuration': configuration.id,
-            'arm': args.arm,
+            'arm': _ablation_arm(args.arm, args),
             'repetition': args.repetition,
             'judge': details['judge'],
           },
@@ -1396,6 +1453,34 @@ async def _judge(args: argparse.Namespace) -> int:
   if unresolved:
     print(f'judge: failed: {len(unresolved)} samples are unresolved; score them again with --retry {run.id}')
   return 1 if unresolved else 0
+
+
+def _judge_setup(config: ExperimentConfig, args: argparse.Namespace) -> tuple[JudgeConfig, JudgeSettings] | None:
+  judge_config = config.models.judges.get(args.judge) if args.judge else config.models.judge
+  if judge_config is None:
+    print(f'configs/models.yaml lists no judge {args.judge!r}', file=sys.stderr)
+    return None
+  settings = judge_settings(judge_config)
+  if settings.api_key is None:
+    print(
+      f'The judge needs {"OPENAI_API_KEY" if judge_config.provider == "openai" else "GOOGLE_API_KEY"}.', file=sys.stderr
+    )
+    return None
+  return judge_config, settings
+
+
+def _judge_fields(judge_config: JudgeConfig, fields: Sequence[str]) -> dict[str, Any]:
+  effort = ('reasoning_effort',) if judge_config.reasoning_effort is not None else ()
+  return judge_config.model_dump(include={*fields, *effort})
+
+
+def _ablation_step(step: str, args: argparse.Namespace) -> str:
+  scope = f':{args.samples_file.stem}' if args.samples_file else ''
+  return step + scope + (f'@{args.judge}' if args.judge else '')
+
+
+def _ablation_arm(arm: str, args: argparse.Namespace) -> str:
+  return f'{arm}@{args.judge}' if args.judge else arm
 
 
 def _step_chain(manifest: Manifest, base_step: str) -> list[UUID]:
@@ -1465,6 +1550,15 @@ async def _scoped_samples(
   if not scoped:
     raise ValueError(f'none of the samples {list(keys)} has a trace in the source run')
   return scoped
+
+
+def _listed_samples(path: Path, source: _CollectionRun) -> list[UUID]:
+  listed = [UUID(line) for line in path.read_text().split()]
+  if not listed:
+    raise ValueError(f'{path} lists no samples')
+  if untraced := [str(sample_id) for sample_id in listed if sample_id not in source.traced]:
+    raise ValueError(f'{path} lists samples without a trace in the source run: {untraced}')
+  return listed
 
 
 async def _retry_samples(
