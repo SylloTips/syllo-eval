@@ -69,6 +69,8 @@ class ConfiguredTemperatureJudgeClient:
   def __init__(self, inner: LlmJudgeClient, temperature: float):
     self._inner = inner
     self._temperature = temperature
+    self.provider = getattr(inner, 'provider', None)
+    self.models = getattr(inner, 'models', ())
 
   async def judge[Payload: BaseModel](self, request: LlmJudgeRequest[Payload]) -> LlmJudgeResponse[Payload]:
     return await self._inner.judge(request.model_copy(update={'temperature': self._temperature}))

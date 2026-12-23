@@ -187,21 +187,60 @@ poetry run syllo-eval dataset import synthetic_data/groundedness/output/dataset.
 ```
 
 Then import the traces with the synthetic adapter. `synthgen.adapter:create_service` registers it as
-`synthetic-otel`:
+`synthetic-otel`, and sets the judge:
 
 ```bash
-poetry run syllo-eval --service-factory synthgen.adapter:create_service import \
+EVALUATION_MAX_CONCURRENT_SAMPLES=16 poetry run syllo-eval --service-factory synthgen.adapter:create_service import \
   --agent-name synthetic-groundedness --agent-version-tag v1 --dataset-id <dataset id> \
   --trace-adapter synthetic-otel --metrics groundedness_claim_level_judge \
   synthetic_data/groundedness/output/traces/*.json
 ```
 
-The judge is the one that the `.env` files configure. Name the metrics of the dataset with `--metrics`: without it,
-every available metric runs, except claim citation coverage.
+The judge is the one of the other experiments: its model, temperature, timeout, retries and parallel calls come from
+`configs/models.yaml`, not from `.env`, which gives only its key, `GOOGLE_API_KEY`.
+`EVALUATION_MAX_CONCURRENT_SAMPLES` sets how many runs are scored at once, 1 by default. Name the metrics of the
+dataset with `--metrics`: without it, every available metric runs, except claim citation coverage.
 
 In the two datasets with two runs per question, each folder of traces is imported as a Syllo-eval run of its own.
 Then `syllo-eval consistency` compares the two runs of answer consistency, and `syllo-eval compare` the two runs of
-regression and improvement. Their cards give the commands.
+regression and improvement. Their cards give the commands. `consistency` calls the judge, so it needs the
+`--service-factory` too.
+
+## Comparing the scores with the annotations
+
+Two read-only analyses, run from `experiments/` on the database that holds the scored runs, compare Syllo-eval with
+the people who annotated them and with the generation labels of the keys. Four people labelled every run, and a fifth
+settled the ties.
+
+```bash
+PGOPTIONS='-c default_transaction_read_only=on' poetry run syllo-exp analyze enterprise-scores
+PGOPTIONS='-c default_transaction_read_only=on' poetry run syllo-exp analyze enterprise-alignment
+```
+
+They read `outputs/annotations/enterprise/`:
+
+| File | What it holds |
+|---|---|
+| `lookup.json` | The coordinator's map from the packets' item and decision ids to runs, traces and units, with each packet's SHA-256 |
+| `keys/<task>.jsonl` | Each dataset's `key.jsonl`: `groundedness`, `citation_coverage`, `expected_actions`, `policy_compliance`, `answer_consistency` and `regression_improvement` |
+| any other `.json` file, in any folder | One export of the annotation site: one annotator's labels of one task, or the tie-break of one task, whose `review` is set |
+
+- **Checks:** an export of another packet, one that does not label exactly the decisions of the keys, a missing or
+  second file of one annotator for a task, a tie-break that does not settle exactly the tied and flagged decisions, and
+  a failed score stop the analysis. A labelled run without a score stops `enterprise-alignment`.
+- **Scores used:** the runs are found by the trace ids of the keys, and a consistency run by the runs that it compared.
+  When a trace was scored more than once, the latest score counts.
+- **Majority:** each decision takes the label of more than half of its annotators. A tied or flagged decision takes the
+  tie-break's label.
+- **`enterprise-scores`** gives Syllo-eval's mean score of each metric, and the same metric computed from each
+  annotator's labels, their majority and the generation labels. The right action of a run always comes from the key.
+  Metrics that the annotations cannot give, such as `conflict_reporting_precision_context_judge`, show –. Answer
+  correctness is the mean over both versions.
+- **`enterprise-alignment`** gives Cohen's κ of Syllo-eval with each annotator, the majority (with a 95 % percentile
+  interval from 10,000 resamples of the runs) and the generation labels, next to the mean κ of the annotators with each
+  other and the κ of the majority with the generation labels. Groundedness and citation coverage compare whether an
+  answer has an unsupported claim, because Syllo-eval extracts its own claims; their second row is Spearman's ρ of the
+  share of supported claims. A policy that the judge cannot tell counts as a disagreement.
 
 ## The trace
 
@@ -237,7 +276,7 @@ all would be different, since it would not say what the agent read.
 | `synthgen/llm.py` | The calls to Claude on Bedrock: streaming, adaptive thinking, JSON that follows the output model, a cached system prompt |
 | `synthgen/content.py` | What the model writes for a run, the checks that every dataset shares (including `leaks`, the figures and names that only a secret holds), and the step that gives documents their ids |
 | `synthgen/otlp.py` | The OTLP trace of a run |
-| `synthgen/adapter.py` | The Syllo-eval trace adapter for these traces, and the service factory that registers it |
+| `synthgen/adapter.py` | The Syllo-eval trace adapter for these traces, and the service factory that registers it and sets the judge |
 | `synthgen/dataset.py` | The `Dataset` and `Catalog` base classes, the runner (calls, retries, storage), the export, the report and the command line |
 
 The tests are `tests/test_synthgen_framework.py` and `tests/test_synthgen_scripts.py`. They call no model.
@@ -274,6 +313,6 @@ The tests are `tests/test_synthgen_framework.py` and `tests/test_synthgen_script
 - Times are invented and the traces have no token counts, so cost and latency metrics measure nothing real here.
 - The companies, documents and people are invented. Realistic as they are, they are not a sample of real deployments.
 
-The annotation packets come later: one self-contained HTML page per packet, like the RQ1 packets. They will show
-each run as its trace holds it, with its claim list for groundedness and citation coverage, and never the rest of
-the notes or the key. For the two datasets with two runs per question, a packet shows both answers of each question.
+The annotation packets show each run as its trace holds it, with its claim list for groundedness and citation coverage,
+and never the rest of the notes or the key. For the two datasets with two runs per question, a packet shows both
+answers of each question.

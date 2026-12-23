@@ -17,9 +17,10 @@ from typing import Any, Literal
 from openinference.semconv.trace import DocumentAttributes, OpenInferenceSpanKindValues, SpanAttributes
 
 from syllo_eval.evaluation.trace_adapter import TraceProcessingResult, decode_payload
+from syllo_eval.infrastructure.llm_judge import GeminiLlmJudgeClient
 from syllo_eval.model import Span, Trace
 from syllo_eval.service import EvaluationService
-from syllo_eval.settings import Settings
+from syllo_eval.settings import LlmJudgeSettings, Settings
 from syllo_eval.trace_semantics import (
   Answer,
   ExecutionStep,
@@ -30,6 +31,8 @@ from syllo_eval.trace_semantics import (
   SpanSemantics,
 )
 
+from config import JudgeConfig, load_config
+from judge import ConfiguredTemperatureJudgeClient, build_chat_model
 from synthgen.otlp import SEARCH_SPAN
 
 ADAPTER_NAME = 'synthetic-otel'
@@ -81,9 +84,31 @@ class SyntheticTraceAdapter:
     )
 
 
+class SyntheticJudgeClient(ConfiguredTemperatureJudgeClient):
+  def __init__(self, judge: JudgeConfig, config: LlmJudgeSettings):
+    self._chat_model = build_chat_model(judge, config.gemini)
+    super().__init__(
+      GeminiLlmJudgeClient(config.gemini, config.max_concurrent_requests, self._chat_model), judge.temperature
+    )
+
+  async def aclose(self) -> None:
+    await self._chat_model.async_client.aclose()
+
+
 def create_service(settings: Settings) -> EvaluationService:
-  """The ``--service-factory`` of ``syllo-eval import``: the default service, plus the synthetic adapter."""
-  return EvaluationService(settings, trace_adapters_by_name={ADAPTER_NAME: SyntheticTraceAdapter()})
+  """The ``--service-factory`` of the synthetic runs: their adapter, and the judge of ``configs/models.yaml``."""
+  judge = load_config().models.judge
+  gemini = settings.llm_judge.gemini.model_copy(
+    update=judge.model_dump(include={'model', 'timeout_seconds', 'max_retries', 'output_attempts'})
+  )
+  llm_judge = LlmJudgeSettings(
+    provider=judge.provider, max_concurrent_requests=judge.max_concurrent_requests, gemini=gemini
+  )
+  return EvaluationService(
+    settings.model_copy(update={'llm_judge': llm_judge}),
+    trace_adapters_by_name={ADAPTER_NAME: SyntheticTraceAdapter()},
+    judge_client_factory=lambda config: SyntheticJudgeClient(judge, config),
+  )
 
 
 def _span(trace_id: str, record: dict[str, Any]) -> Span:

@@ -133,7 +133,7 @@ the agent's steps: you judge whether the answers agree, not whether they are rig
 A rough estimate is 1.5 to 2 minutes per pair, so about 2.5 to 3.5 hours for the 100 pairs. A pilot on a few pairs
 should measure it.
 
-**Protocol (proposed).** As for RQ1: several people label each pair on their own, without seeing Syllo-eval's scores.
+**Protocol.** Four people label each pair on their own, without seeing Syllo-eval's scores.
 Each pair's final label is the majority. Another person settles ties and the pairs that an annotator flags as unclear.
 
 ## Scoring with Syllo-eval
@@ -165,7 +165,8 @@ folders of traces become two runs of the same agent version. From `experiments/`
    equivalent and 0.0 when they are not.
 
    ```bash
-   poetry run syllo-eval consistency <first run id> <second run id> --report-path consistency.json
+   poetry run syllo-eval --service-factory synthgen.adapter:create_service consistency \
+     <first run id> <second run id> --report-path consistency.json
    ```
 
 The consistency report gives a score for each sample of the dataset, by sample id. The report of either import gives

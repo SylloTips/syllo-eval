@@ -1076,6 +1076,8 @@ write.
   ones. Each row names the strongest external judge of its test among them. Its last block compares gold recall at 80
   and 320 documents and non-gold accepts at 320 on all 41 `multi-gold` lists, counting failures as zero for both
   outcomes.
+- `enterprise-scores` and `enterprise-alignment` (no `--arms`) compare the business metrics on the synthetic runs with
+  their annotations and generation labels: see [`synthetic_data/README.md`](synthetic_data/README.md#comparing-the-scores-with-the-annotations).
 - `multi-gold` (RQ3 Multi-gold retrieval; no `--arms`, no database) reads the frozen lists and verdicts in
   [`rq3/multi-gold/`](rq3/multi-gold/README.md) and gives, per judge and list size, the usable lists, golds and
   non-golds accepted, CP from the verdicts against CP from the labels, gold recall by third of the list, and the paid

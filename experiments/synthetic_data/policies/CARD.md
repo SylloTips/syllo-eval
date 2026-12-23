@@ -167,7 +167,7 @@ means each search with the documents that it returned and each tool call with it
 answer, plus about 130 words of tool inputs and results, and six decisions. A rough estimate is 6 to 8 minutes per
 run, so 10 to 13 hours for the 100 runs. A pilot on a few runs should measure it.
 
-**Protocol (proposed).** As for RQ1: several people label each run on their own, without seeing Syllo-eval's scores.
+**Protocol.** Four people label each run on their own, without seeing Syllo-eval's scores.
 The final label of each check is the majority. Another person settles ties and the checks that an annotator flags as
 unclear. People answer only violated or not violated. When Syllo-eval's judge answers "cannot tell", the analysis
 counts it as a disagreement.

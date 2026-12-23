@@ -119,7 +119,7 @@ grounded** when some are, and **not grounded** when none is. Step 3 does not cha
 **Effort.** Each run asks for about 560 words of reading (from 360 to 900) and about 6 claims to mark. A rough
 estimate is 4 to 6 minutes per run, so about 8 hours for the 100 runs. A pilot on a few runs should measure it.
 
-**Protocol (proposed).** As for RQ1: several people label each run on their own, without seeing Syllo-eval's scores.
+**Protocol.** Four people label each run on their own, without seeing Syllo-eval's scores.
 Each claim's final mark is the majority. Another person settles ties and the runs that an annotator flags as unclear.
 
 ## Reproducing the data

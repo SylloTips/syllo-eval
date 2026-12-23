@@ -21,13 +21,17 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 from pydantic import BaseModel
 
 from syllo_eval.datasets.model import load_dataset_json
+from syllo_eval.evaluation.judge import LlmJudgeRequest
 from syllo_eval.evaluation.metrics.implementations.enterprise.access_and_disclosure.metrics import forbidden_calls
 from syllo_eval.evaluation.trace_import import load_trace_file, match_traces_to_samples, normalize_imported_trace
 from syllo_eval.evaluation.trace_processor import normalize_trace
+from syllo_eval.infrastructure.llm_judge import GeminiLlmJudgeClient
 from syllo_eval.model import ExpectedAction, Sample
+from syllo_eval.settings import DatabaseSettings, GeminiJudgeSettings, LlmJudgeSettings, Settings
 
+from config import load_config
 from synthgen import dataset as dataset_module
-from synthgen.adapter import SyntheticTraceAdapter
+from synthgen.adapter import SyntheticTraceAdapter, create_service
 from synthgen.content import (
   Document,
   GeneratedDocument,
@@ -404,6 +408,36 @@ class TraceTest(unittest.TestCase):
     resolved = resolved_run()
     with self.assertRaisesRegex(ValueError, 'one root span'):
       SyntheticTraceAdapter().normalize(resolved.trace_id, trace_spans(build_otlp(resolved))[1:])
+
+
+class ServiceFactoryTest(unittest.IsolatedAsyncioTestCase):
+  async def test_the_judge_is_the_one_of_the_other_experiments(self) -> None:
+    experiment = load_config()
+    config = experiment.models.judge.model_copy(update={'thinking_level': 'high'})
+    models = experiment.models.model_copy(update={'judge': config})
+    gemini = GeminiJudgeSettings(api_key='key', base_url='https://proxy.test')
+    with mock.patch('synthgen.adapter.load_config', return_value=experiment.model_copy(update={'models': models})):
+      service = create_service(
+        Settings(database=DatabaseSettings(password='password'), llm_judge=LlmJudgeSettings(gemini=gemini))
+      )
+    settings = service.settings.llm_judge
+    client: Any = service._judge_client_factory(settings)
+    with mock.patch.object(GeminiLlmJudgeClient, 'judge') as judge:
+      await client.judge(LlmJudgeRequest(system_prompt='system', user_prompt='user', response_model=BaseModel))
+    chat_model = client._inner._chat_model
+    with mock.patch.object(type(chat_model.async_client), 'aclose') as close:
+      await client.aclose()
+
+    close.assert_awaited_once()
+    self.assertEqual(judge.call_args.args[0].temperature, config.temperature)
+    self.assertEqual((client.provider, client.models), (config.provider, (config.model,)))
+    self.assertEqual(settings.max_concurrent_requests, config.max_concurrent_requests)
+    self.assertEqual(
+      (settings.gemini.api_key, settings.gemini.timeout_seconds, settings.gemini.max_retries),
+      ('key', config.timeout_seconds, config.max_retries),
+    )
+    self.assertEqual(settings.gemini.output_attempts, config.output_attempts)
+    self.assertEqual((chat_model.thinking_level, chat_model.client_args), ('high', None))
 
 
 ROWS = (

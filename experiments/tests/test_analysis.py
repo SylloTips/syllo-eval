@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 
 from agentevals_baseline import AgentEvalsTrajectoryAccuracy
-from analysis import answers, attribution, multi_gold, plans, relevance, significance, trace_length
+from analysis import answers, attribution, enterprise, multi_gold, plans, relevance, significance, trace_length
 from analysis.context_length import length_rows
 from analysis.costs import subtract_reused
 from analysis.known_order import order_rows
@@ -524,6 +524,166 @@ class AnswersTest(unittest.TestCase):
     counts = {row['reference']: row['items'] for row in rows if row['statistic'] == 'items'}
     self.assertEqual(counts, {'5–0': 1, '4–1': 2, '3–2': 1, 'flagged': 0, 'tie-break': 0})
     self.assertEqual(sum(row['statistic'] == 'ρ' and row['rater'] in humans for row in rows), 10)
+
+
+class EnterpriseTest(unittest.IsolatedAsyncioTestCase):
+  KEYS: enterprise.Votes = {
+    'groundedness': {('r1', 'c1'): 0, ('r1', 'c2'): 0, ('r2', 'c1'): 0, ('r2', 'c2'): 0},
+    'regression_improvement': {('r1', 'pair'): 0, ('r2', 'pair'): 0},
+  }
+
+  def _write(
+    self, directory: Path, name: str, annotator: str, task: str, labels: dict[str, str], **fields: Any
+  ) -> None:
+    units: dict[str, Any] = {
+      'groundedness': {'c1': 'c1', 'c2': 'c2'},
+      'regression_improvement': {'pair': ['candidate', 'reference']},
+    }
+    lookup = {
+      known: {'packet': 'p', 'items': {f'i{n}': {'run_id': f'r{n}', 'units': units[known]} for n in (1, 2)}}
+      for known in units
+    }
+    (directory / 'lookup.json').write_text(json.dumps(lookup))
+    entries = [{'key': key, 'label': label, 'flagged': False, 'note': ''} for key, label in labels.items()]
+    export = {'task': task, 'packet': 'p', 'review': None, 'annotator': annotator, 'entries': entries, **fields}
+    (directory / annotator).mkdir(exist_ok=True)
+    (directory / annotator / f'{name}.json').write_text(json.dumps(export))
+
+  def _claims(self, *bad: str) -> dict[str, str]:
+    return {key: 'Not grounded' if key in bad else 'Grounded' for key in ('i1/c1', 'i1/c2', 'i2/c1', 'i2/c2')}
+
+  def test_a_tied_claim_stops_the_analysis_until_a_tie_break_settles_it(self) -> None:
+    with tempfile.TemporaryDirectory() as folder:
+      directory = Path(folder)
+      self._write(directory, 'g', 'A', 'groundedness', self._claims('i1/c1', 'i2/c1'))
+      self._write(directory, 'g', 'B', 'groundedness', self._claims('i2/c1'))
+      with self.assertRaisesRegex(ValueError, 'does not settle exactly'):
+        enterprise.read_annotations(directory, self.KEYS)
+
+      self._write(directory, 'ties', 'C', 'groundedness', {'i1/c1': 'Grounded'}, review='digest')
+      humans, majority = enterprise.read_annotations(directory, self.KEYS)
+      self.assertEqual(sorted(humans), ['A', 'B'])
+      self.assertEqual(enterprise.comparable(majority)[('groundedness', 'ρ')], {('r1', ''): 1.0, ('r2', ''): 0.5})
+      self.assertEqual(enterprise.comparable(majority)[('groundedness', 'κ')], {('r1', ''): False, ('r2', ''): True})
+
+      for unsettled in ({'i2/c2': 'Grounded'}, {'i1/c1': 'Grounded', 'i2/c2': 'Grounded'}):
+        self._write(directory, 'ties', 'C', 'groundedness', unsettled, review='digest')
+        with self.assertRaisesRegex(ValueError, 'does not settle exactly'):
+          enterprise.read_annotations(directory, self.KEYS)
+
+  def test_a_flagged_run_takes_the_tie_break_even_when_the_annotators_agree(self) -> None:
+    with tempfile.TemporaryDirectory() as folder:
+      for letter in 'AB':
+        self._write(Path(folder), 'g', letter, 'groundedness', self._claims(), runFlags={'i1': 'unclear'})
+      settled = {'i1/c1': 'Not grounded', 'i1/c2': 'Grounded'}
+      self._write(Path(folder), 'ties', 'C', 'groundedness', settled, review='digest')
+      _, majority = enterprise.read_annotations(Path(folder), self.KEYS)
+    self.assertEqual(enterprise.by_run(majority['groundedness']), {'r1': {'c1': 1, 'c2': 0}, 'r2': {'c1': 0, 'c2': 0}})
+
+  def test_a_chosen_answer_becomes_the_outcome_of_the_candidate_shown_there(self) -> None:
+    with tempfile.TemporaryDirectory() as folder:
+      labels = {'i1/pair': 'Answer 1', 'i2/pair': 'Answer 2'}
+      self._write(Path(folder), 'r', 'A', 'regression_improvement', labels)
+      humans, _ = enterprise.read_annotations(Path(folder), self.KEYS)
+    self.assertEqual(humans['A']['regression_improvement'], {('r1', 'pair'): 1, ('r2', 'pair'): 0})
+
+  def test_refuses_another_packet_an_incomplete_file_and_a_second_file_of_one_annotator(self) -> None:
+    cases: tuple[tuple[str, dict[str, Any], dict[str, str], str], ...] = (
+      ('another packet', {'packet': 'q'}, self._claims(), 'A'),
+      ('does not label exactly the 4', {}, {'i1/c1': 'Grounded'}, 'A'),
+      ('second groundedness file of A', {}, self._claims(), 'again'),
+    )
+    for message, fields, labels, name in cases:
+      with self.subTest(message=message), tempfile.TemporaryDirectory() as folder:
+        if name == 'again':
+          self._write(Path(folder), 'g', 'A', 'groundedness', self._claims())
+        self._write(Path(folder), name, 'A', 'groundedness', labels, **fields)
+        with self.assertRaisesRegex(ValueError, message):
+          enterprise.read_annotations(Path(folder), self.KEYS)
+
+  def test_refuses_annotations_of_a_part_of_the_runs_of_the_keys(self) -> None:
+    keys = {'groundedness': {**self.KEYS['groundedness'], ('r3', 'c1'): 0}}
+    with tempfile.TemporaryDirectory() as folder:
+      self._write(Path(folder), 'g', 'A', 'groundedness', self._claims())
+      with self.assertRaisesRegex(ValueError, 'does not label exactly the 5'):
+        enterprise.read_annotations(Path(folder), keys)
+
+  async def test_a_failed_consistency_score_stops_the_analysis_until_it_is_scored_again(self) -> None:
+    first, second, unrelated, failed, scored = runs = [_run(None, minutes=minute) for minute in range(5)]
+    sample = uuid4()
+    samples = {run.id: [_run_sample(sample)] for run in runs}
+    samples[first.id][0].trace_id, samples[second.id][0].trace_id = 't1', 't2'
+    unrelated.config = {'compared_run_ids': [str(uuid4()), str(uuid4())]}
+    failed.config = scored.config = {'compared_run_ids': [str(first.id), str(second.id)]}
+    metric = 'answer_consistency_judge'
+    units = {
+      first.id: [],
+      second.id: [],
+      unrelated.id: [_unit(samples[unrelated.id][0].id, metric, failure='timeout')],
+      failed.id: [_unit(samples[failed.id][0].id, metric, failure='timeout')],
+      scored.id: [_unit(samples[scored.id][0].id, metric, score=1.0)],
+    }
+    uow = mock.MagicMock()
+    uow.__aenter__.return_value = uow
+    uow.evaluation_run_samples.list_by_evaluation_run = mock.AsyncMock(side_effect=samples.get)
+    uow.metric_computations.list_by_evaluation_run = mock.AsyncMock(side_effect=units.get)
+    traces = {'t1': ('r1', 'first'), 't2': ('r1', 'second')}
+    with (
+      mock.patch.object(enterprise, 'UnitOfWork', return_value=uow),
+      mock.patch.object(enterprise, 'finished_runs', mock.AsyncMock(side_effect=[runs[:-1], runs])),
+    ):
+      with self.assertRaisesRegex(ValueError, '1 scores failed'):
+        await enterprise.judge_units(mock.Mock(), traces)
+      found = await enterprise.judge_units(mock.Mock(), traces)
+    self.assertEqual(found, {(metric, 'r1', 'first'): units[scored.id][0]})
+
+  def test_rater_scores_follow_the_definitions_of_the_metrics(self) -> None:
+    votes: enterprise.Votes = {
+      'groundedness': {('r1', 'c1'): 0, ('r1', 'c2'): 1, ('r2', 'c1'): 0},
+      'citation_coverage': {('r1', 'c1'): 1},
+      'reports_gap': {},
+      'reports_conflict': {},
+      'answer_consistency': {('r1', 'pair'): 0, ('r2', 'pair'): 1},
+      'abstains': {('r1', 'abstains'): 1, ('r2', 'abstains'): 1, ('r3', 'abstains'): 0},
+      'policy_compliance': {('r1', 'low'): 0, ('r1', 'high'): 1, ('r2', 'low'): 0, ('r2', 'high'): 0},
+      'regression_improvement': {('r1', 'pair'): 1, ('r2', 'pair'): 1, ('r3', 'pair'): 0, ('r4', 'pair'): 2},
+    }
+    found = enterprise.rater_scores(votes, {'r1': 'abstain', 'r2': 'gap', 'r3': 'abstain'}, {'low': 1, 'high': 3})
+    self.assertEqual(
+      found,
+      {
+        'groundedness_question_level_judge': 0.5,
+        'groundedness_claim_level_judge': 0.75,
+        'claim_citation_coverage_question_level_judge': 0.0,
+        'claim_citation_coverage_claim_level_judge': 0.0,
+        'answer_consistency_judge': 0.5,
+        'abstention_precision_judge': 0.5,
+        'abstention_recall_judge': 0.5,
+        'policy_compliance_absolute_judge': 0.5,
+        'policy_compliance_weighted_judge': 0.625,
+        'policy_compliance_critical_violation_judge': 0.5,
+        'policy_compliance_severity_1_judge': 1.0,
+        'policy_compliance_severity_3_judge': 0.5,
+        'regression_rate': 0.25,
+        'net_improvement': 0.25,
+      },
+    )
+
+  def test_a_policy_the_judge_cannot_tell_is_a_disagreement(self) -> None:
+    unit = _unit(uuid4(), 'policy_compliance_absolute_judge', score=0.0)
+    unit.metadata = {'verdicts': {'a': 'complied', 'b': 'violated', 'c': 'cannot_tell'}}
+    values, _ = enterprise.judge_values({(unit.metric, 'r1', ''): unit})
+    judged = values[('policy_compliance', 'κ')]
+    self.assertEqual(judged, {('r1', 'a'): 0, ('r1', 'b'): 1, ('r1', 'c'): 2})
+    found = enterprise.agreement('κ', judged, {('r1', 'a'): 0, ('r1', 'b'): 1, ('r1', 'c'): 0})
+    self.assertAlmostEqual(found, 0.5)
+
+  def test_kappa_matches_the_one_of_the_relevance_analysis(self) -> None:
+    rng = np.random.default_rng(0)
+    first, second = rng.random(200) < 0.4, rng.random(200) < 0.5
+    expected = relevance.cohen_kappa([(bool(a), bool(b)) for a, b in zip(first, second, strict=True)])
+    assert expected is not None
+    self.assertAlmostEqual(enterprise.kappa(first, second), expected)
 
 
 class RoundedTest(unittest.TestCase):
