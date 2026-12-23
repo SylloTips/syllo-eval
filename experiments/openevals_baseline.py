@@ -25,7 +25,7 @@ from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from google.genai import types
 from google.genai.errors import APIError
@@ -138,7 +138,10 @@ class OpenEvalsJudge(BaseChatModel):
 
     async def judge(messages: list[dict[str, Any]]) -> dict[str, Any]:
       chat_model, messages = await self._cached(messages)
-      runnable = chat_model.with_structured_output(schema=schema, method='json_schema', include_raw=True)
+      method: Literal['function_calling', 'json_schema'] = (
+        'function_calling' if isinstance(chat_model, ChatOpenAI) else 'json_schema'
+      )
+      runnable = chat_model.with_structured_output(schema=schema, method=method, include_raw=True)
       output = await self._judge.generate(runnable, messages, BooleanScore.model_validate)
       return output.model_dump()
 

@@ -329,6 +329,10 @@ judge, Qwen4-35B-A3B (`judges.qwen4` in `configs/models.yaml`), to show how much
   runs to the model's own limit: 65,536 output tokens for Gemini, the rest of the context for Qwen4. Only the
   transport changes: Syllo-eval's metrics ask for the schema as structured
   output through the OpenAI API, and Strands formats its calls with its OpenAI model instead of its Gemini model.
+  OpenEvals and AgentEvals send their schema as a forced tool call: llama.cpp turns a `json_schema` into a decoding
+  constraint without showing it to the model, while Gemini reads it, and OpenEvals' scoring rule is only in the
+  schema's field descriptions. Their first Qwen4 runs, sent as `json_schema`, scored blind: the score did not follow
+  the reasoning, and the reasoning never ended with the sentence those descriptions ask for.
 - **Context:** the server's context is 131,072 tokens, or 524,288 with its long profile. A prompt longer than the
   context is refused before inference and the sample is scored again with the long profile, so no unit is skipped for
   its length.

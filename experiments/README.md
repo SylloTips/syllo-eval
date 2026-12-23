@@ -617,6 +617,7 @@ poetry run syllo-exp strands --source-run <collection run id> --judge qwen4 --re
   OpenAI-compatible API of a local llama.cpp server ([`METHODOLOGY.md`](METHODOLOGY.md), Judge-model ablation).
 - **Same requests:** each framework sends the prompts, schemas, output budgets and attempts it sends the shared judge,
   which differ by framework and metric. Syllo-eval's metrics ask for their schema as structured output (`json_schema`), as with Gemini;
+  OpenEvals and AgentEvals send theirs as a forced tool call, since llama.cpp does not show a `json_schema` to the model;
   Strands formats its calls with its OpenAI model, without streaming, instead of its Gemini model. Gemini's explicit
   prompt cache is not used.
 - **Arm and step:** the runs record the arm as `<arm>@<name>`, such as `main@qwen4`, and the judge settings with the
