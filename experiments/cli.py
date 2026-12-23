@@ -49,6 +49,7 @@ from analysis import (
   costs,
   enterprise,
   growth,
+  judge_agreement,
   known_order,
   labels,
   multi_gold,
@@ -61,6 +62,7 @@ from analysis import (
   significance,
   trace_length,
 )
+from analysis.runs import JUDGE
 from benchmarks import orbitals_claims
 from benchmarks import steps as benchmark_steps
 from benchmarks.download import FetchInProgressError, PinnedFileMismatchError
@@ -135,6 +137,13 @@ _ANALYSES: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {
     retest.table,
     retest.ARMS,
     'RQ1 Retest: mean pairwise agreement of the three main passes, κ for decisions and ρ for scores.',
+  ),
+  'judge-agreement': (
+    judge_agreement.judge_agreement,
+    judge_agreement.table,
+    judge_agreement.ARMS,
+    'Robustness to the judge: agreement of a second judge (--judge) with the campaign judge, first pass of each, '
+    'κ for decisions and ρ for scores.',
   ),
   'scores': (
     scores.scores,
@@ -542,9 +551,15 @@ def build_parser() -> argparse.ArgumentParser:
       )
     else:
       command.set_defaults(arms=())
+    if arms and name != 'costs':
+      command.add_argument(
+        '--judge', help='Analyze the runs of a second judge, recorded as <arm>@JUDGE (default: the campaign judge).'
+      )
+    else:
+      command.set_defaults(judge=None)
     command.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
     command.add_argument(
-      '--output', type=Path, default=DEFAULT_OUTPUTS / 'analysis' / f'{name}.json', help='JSON file of the rows.'
+      '--output', type=Path, help='JSON file of the rows (default: outputs/analysis/<table>[@JUDGE].json).'
     )
   return parser
 
@@ -617,6 +632,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 async def _analyze(args: argparse.Namespace) -> int:
   compute, table, *_ = _ANALYSES[args.analysis]
   config = load_config(args.config_dir)
+  JUDGE.set(args.judge)
+  output = args.output or DEFAULT_OUTPUTS / 'analysis' / f'{args.analysis}{f"@{args.judge}" if args.judge else ""}.json'
   try:
     if args.analysis == 'multi-gold':
       rows = compute(prices=config.models.judge.prices)
@@ -629,10 +646,10 @@ async def _analyze(args: argparse.Namespace) -> int:
   except (ValueError, PersistenceError, psycopg.Error) as error:
     print(f'analyze: failed: {type(error).__name__}: {error}', file=sys.stderr)
     return 1
-  args.output.parent.mkdir(parents=True, exist_ok=True)
-  args.output.write_text(json.dumps(rows, indent=2) + '\n')
+  output.parent.mkdir(parents=True, exist_ok=True)
+  output.write_text(json.dumps(rows, indent=2) + '\n')
   print('\n'.join(table(rows)))
-  print(f'Rows written to {args.output}')
+  print(f'Rows written to {output}')
   return 0
 
 

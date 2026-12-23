@@ -27,16 +27,15 @@ async def source_traces(db_manager: DatabaseManager, run: JudgeRun) -> dict[UUID
 async def claim_verdicts(
   db_manager: DatabaseManager, configurations: Sequence[Configuration], arms: Collection[str]
 ) -> tuple[dict[tuple[str, int], dict[Claim, bool]], dict[str, bool], dict[str, int], dict[str, UUID]]:
+  finished = await finished_runs(db_manager)
   runs = [
-    run
-    for run in judge_runs(await finished_runs(db_manager), configurations, {*arms, 'sc'})
-    if run.reported and run.configuration.benchmark == 'erb'
+    run for run in judge_runs(finished, configurations, arms) if run.reported and run.configuration.benchmark == 'erb'
   ]
   tokens: dict[str, int] = {}
   questions: dict[str, UUID] = {}
   claims: set[Claim] = set()
-  for run in runs:
-    if run.arm != 'sc':
+  for run in judge_runs(finished, configurations, ('sc',), campaign=True):
+    if not run.reported or run.configuration.benchmark != 'erb':
       continue
     traces = await source_traces(db_manager, run)
     computations, sample_ids = await load_attempts(db_manager, run.run_ids, {GoldClaimsContextualRecallSC.metric_name})

@@ -987,7 +987,12 @@ Deep Research runs, which the paper does not report. The runs of one configurati
 repetition (a first attempt, its retries, or several DeepEval runs) form a chain: each sample counts in the latest run
 that completed it with the analyzed metric, as for a judge step's retries. A chain over two source runs stops the
 analysis. It only reads: run it with `PGOPTIONS='-c default_transaction_read_only=on'`, so the database refuses any
-write.
+write. `--judge NAME` analyzes instead the runs of a second judge, whose arm is recorded as `<arm>@NAME`, and writes
+`outputs/analysis/<table>@NAME.json`. Trace-length terciles and context-length parts still take their items and token
+counts from the campaign judge's runs (main and WT, single-call), so both judges split the same items. `significance`
+then tests what the second judge scored, without WT, the `multi-gold` lists or the main passes and label tests it did
+not run; with the campaign judge, every arm and test stays required. `costs` has no `--judge`: it prices the campaign
+judge, and `judge-agreement` needs it.
 
 - `relevance` (RQ1 Relevance) compares the contextual precision decisions of the selected arms (`--arms`: `main`, `sc`,
   `deepeval`, `openevals`, `promptfoo`; default `main sc`) with the gold documents, as METHODOLOGY's *RQ1 references* define them:
@@ -1029,6 +1034,10 @@ write.
   over the items both passes have: Cohen's κ on the `relevance` and `attribution` decisions, Spearman's ρ on the
   per-question CP, CR, AC and PC scores of `scores`, pooled per benchmark over the six configurations (and τ²-bench's
   for PC). A `mean` row per benchmark and measure averages the three pairs once all three are in.
+- `judge-agreement` (robustness to the judge; `--arms`: `main`, `sc`, `deepeval`, `agentevals`, `openevals`,
+  `promptfoo`, `strands`; needs `--judge`) compares, as `retest` does, each arm's first pass by the second judge with
+  the campaign judge's first pass, over the items both scored: Cohen's κ on the decisions, Spearman's ρ on the scores,
+  one row per arm, benchmark and measure.
 - `scores` (Table 3) gives each run's configuration scores (`--arms`: `main`, `sc`, `wt`, `deepeval`, `agentevals`,
   `openevals`, `promptfoo`, `strands`), the mean of its per-question scores, as METHODOLOGY's *Aggregation* defines them, with the number of
   questions behind each; R and NDCG@10 come from the source run. `Gold CP` scores each ranking of NDCG@10 with CP's
@@ -1099,7 +1108,10 @@ write.
   context bin, a list size) from its own stream, seeded by the seed and the group's name, so changing one group leaves
   the others' resamples as they were. The resamples depend only
   on the items the published arms share, which promptfoo and Strands must cover, so adding an arm never moves a
-  published estimate or raw p. WT must score every graded answer that fits its context window. Each block's
+  published estimate or raw p. Under a second judge, in a label test only, a promptfoo without some of those pairs
+  (its unscored CR questions) is compared with each published arm on the questions it scored, from its own stream.
+  A configuration whose ρ is undefined (fewer than two questions, or constant scores) is left out of that arm's mean,
+  in the estimate as in each resample. WT must score every graded answer that fits its context window. Each block's
   comparisons between the selected
   arms form one Holm family, so adding an arm enlarges it; without promptfoo and Strands, the families are the published
   ones. Each row names the strongest external judge of its test among them. Its last block compares gold recall at 80

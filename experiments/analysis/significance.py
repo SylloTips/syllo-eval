@@ -13,7 +13,7 @@ from syllo_eval.infrastructure import DatabaseManager
 from ablation_metrics import AnswerCorrectnessWT, PlanCorrectnessWT
 from analysis import answers, attribution, context_length, labels, multi_gold, plans, relevance, trace_length
 from analysis.power import RESAMPLES, SEED, holm
-from analysis.runs import finished_runs, gold_documents, judge_runs, rounded
+from analysis.runs import JUDGE, finished_runs, gold_documents, judge_runs, rounded
 from config import Configuration
 
 ARMS = ('main', 'sc', 'wt', 'deepeval', 'agentevals', 'openevals', 'promptfoo', 'strands')
@@ -107,6 +107,10 @@ def _compare(
   return [_row(block, test, a, b, point[a], point[b], boots[a] - boots[b], (a, b) in raw) for a, b in pairs]
 
 
+def _ran(arms: Iterable[str], found: Collection[str]) -> list[str]:
+  return [arm for arm in arms if JUDGE.get() is None or arm in found]
+
+
 def _covering(found: Mapping[str, Collection[Any]], published: Sequence[str], what: str) -> list[Any]:
   keys = sorted(set.intersection(*(set(found[arm]) for arm in published)))
   for arm in found.keys() - set(published):
@@ -152,7 +156,7 @@ def rq1_rows(cells: Mapping[str, Mapping[str, Mapping[Key, relevance.Decision]]]
   rows: list[dict[str, Any]] = []
   for task, arms in cells.items():
     if judged_only:
-      unjudged = {key for arm in RQ1_ARMS for key, found in arms[arm].items() if not found.judged}
+      unjudged = {key for arm in _ran(RQ1_ARMS, arms) for key, found in arms[arm].items() if not found.judged}
       arms = {arm: {key: d for key, d in found.items() if key not in unjudged} for arm, found in arms.items()}
     keys = _covering(arms, [arm for arm in RQ1_ARMS if arm in arms], f'{task} decision')
     clusters = {cluster: index for index, cluster in enumerate(sorted({key[1] for key in keys}))}
@@ -182,7 +186,7 @@ def rq1_rows(cells: Mapping[str, Mapping[str, Mapping[Key, relevance.Decision]]]
     point = {arm: _rq1_statistics(*per.sum(1)) for arm, per in stats.items()}
     boots = {arm: _rq1_statistics(*(weights @ per.T).T) for arm, per in stats.items()}
     baselines = [arm for arm in ('sc', 'deepeval', 'openevals', 'promptfoo') if arm in arms]
-    pairs = [(main, arm) for main in RQ1_ARMS[:3] for arm in baselines] + list(combinations(baselines, 2))
+    pairs = [(main, arm) for main in _ran(RQ1_ARMS[:3], arms) for arm in baselines] + list(combinations(baselines, 2))
     for name, statistics in RQ1_STATISTICS:
       for x, y in pairs:
         for stat in statistics:
@@ -193,10 +197,46 @@ def rq1_rows(cells: Mapping[str, Mapping[str, Mapping[Key, relevance.Decision]]]
   return rows
 
 
+def _label_test(
+  test: str,
+  cohort: str,
+  per_configuration: Mapping[str, Mapping[str, Mapping[str, labels.Pair]]],
+  universe: Sequence[str],
+  arms: Sequence[str],
+  kept: Sequence[Collection[str]],
+  pairs: Sequence[tuple[str, str]],
+) -> list[dict[str, Any]]:
+  index = {question: position for position, question in enumerate(universe)}
+  configurations = []
+  for found, chosen in zip(per_configuration.values(), kept):
+    questions = sorted(chosen)
+    position = np.full(len(universe), -1)
+    position[[index[question] for question in questions]] = np.arange(len(questions))
+    scores = {arm: np.array([found[arm][question][0] for question in questions]) for arm in arms}
+    reference = np.array([found['main'][question][1] for question in questions])
+    configurations.append((position, scores, reference))
+  point = {arm: float(np.nanmean([spearman(scores[arm], ref) for _, scores, ref in configurations])) for arm in arms}
+  rng = _stream(cohort)
+  boots = {arm: np.empty(RESAMPLES) for arm in arms}
+  for resample in range(RESAMPLES):
+    drawn = rng.integers(0, len(universe), len(universe))
+    values: dict[str, list[float]] = {arm: [] for arm in arms}
+    for position, scores, reference in configurations:
+      selected = position[drawn]
+      selected = selected[selected >= 0]
+      for arm in arms:
+        values[arm].append(spearman(scores[arm][selected], reference[selected]))
+    for arm in arms:
+      boots[arm][resample] = np.nanmean(values[arm])
+  return _compare('Label ρ', test, point, boots, pairs)
+
+
 def _label_rows(pairs: labels.Pairs) -> list[dict[str, Any]]:
   published = ('main', 'sc', 'deepeval', 'openevals')
   rows: list[dict[str, Any]] = []
   for (measure, benchmark), test in LABEL_TESTS:
+    if JUDGE.get() is not None and (measure, benchmark) not in pairs:
+      continue
     per_configuration = {
       configuration: {
         arm: {str(question): pair for question, pair in found.items()}
@@ -209,30 +249,24 @@ def _label_rows(pairs: labels.Pairs) -> list[dict[str, Any]]:
     universe = sorted(
       {question for found in per_configuration.values() for arm in published for question in found[arm]}
     )
-    index = {question: position for position, question in enumerate(universe)}
-    configurations = []
-    for found in per_configuration.values():
-      with_retrieval = {arm: [question for question, pair in found[arm].items() if pair[2]] for arm in arms}
-      questions = _covering(with_retrieval, published, f'{test} pair')
-      position = np.full(len(universe), -1)
-      position[[index[question] for question in questions]] = np.arange(len(questions))
-      scores = {arm: np.array([found[arm][question][0] for question in questions]) for arm in arms}
-      reference = np.array([found['main'][question][1] for question in questions])
-      configurations.append((position, scores, reference))
-    point = {arm: float(np.mean([spearman(scores[arm], ref) for _, scores, ref in configurations])) for arm in arms}
-    rng = _stream(f'label/{measure}/{benchmark}')
-    boots = {arm: np.empty(RESAMPLES) for arm in arms}
-    for resample in range(RESAMPLES):
-      drawn = rng.integers(0, len(universe), len(universe))
-      values: dict[str, list[float]] = {arm: [] for arm in arms}
-      for position, scores, reference in configurations:
-        selected = position[drawn]
-        selected = selected[selected >= 0]
-        for arm in arms:
-          values[arm].append(spearman(scores[arm][selected], reference[selected]))
-      for arm in arms:
-        boots[arm][resample] = np.nanmean(values[arm])
-    rows += _compare('Label ρ', test, point, boots, _pairs(published, [arm for arm in arms if arm in NEW_ARMS]))
+    retrieved = [
+      {arm: {question for question, pair in found[arm].items() if pair[2]} for arm in arms}
+      for found in per_configuration.values()
+    ]
+    if JUDGE.get() is None:
+      for found in retrieved:
+        _covering(found, published, f'{test} pair')
+    shared = [set.intersection(*(found[arm] for arm in published)) for found in retrieved]
+    partial = [arm for arm in arms if any(keys - found[arm] for keys, found in zip(shared, retrieved))]
+    full = [arm for arm in arms if arm not in partial]
+    cohort = f'label/{measure}/{benchmark}'
+    new = [arm for arm in full if arm in NEW_ARMS]
+    rows += _label_test(test, cohort, per_configuration, universe, full, shared, _pairs(published, new))
+    for arm in partial:
+      kept = [keys & found[arm] for keys, found in zip(shared, retrieved)]
+      name = f'{test}, {arm} questions ({sum(map(len, kept))} of {sum(map(len, shared))})'
+      own = [(other, arm) for other in published]
+      rows += _label_test(name, f'{cohort}/{arm}', per_configuration, universe, [*published, arm], kept, own)
   return rows
 
 
@@ -274,7 +308,7 @@ async def _answer_data(
   arms = (*ANSWER_ARMS, 'wt', 'promptfoo', 'strands')
   scored = await answers.item_scores(db_manager, configurations, arms, key)
   scores = {arm: found for (arm, repetition), found in scored.items() if arm != 'main' or repetition == 1}
-  wt = judge_runs(await finished_runs(db_manager), configurations, ('wt',))
+  wt = judge_runs(await finished_runs(db_manager), configurations, ('wt',), campaign=True)
   erb = [run for run in wt if run.configuration.benchmark == 'erb']
   lengths = await trace_length.trace_lengths(db_manager, erb, AnswerCorrectnessWT.metric_name)
   if missing := sorted(item for item in finals if key[item][2] not in lengths):
@@ -301,10 +335,10 @@ async def _plan_data(
       scores[run.arm][trace] = trajectory.pc
       rewarded[trace] = trajectory.rewarded
   traces = sorted(eligible)
-  for arm in arms:
+  for arm in _ran(arms, scores):
     if missing := set(traces) - scores[arm].keys():
       raise ValueError(f'{arm} did not score {len(missing)} τ²-bench trajectories, such as {min(missing)}')
-  wt = judge_runs(await finished_runs(db_manager), configurations, ('wt',))
+  wt = judge_runs(await finished_runs(db_manager), configurations, ('wt',), campaign=True)
   tau2 = [run for run in wt if run.configuration.benchmark == 'tau2']
   lengths = await trace_length.trace_lengths(db_manager, tau2, PlanCorrectnessWT.metric_name)
   return traces, tasks, rewarded, dict(scores), {trace: lengths[trace] for trace in traces}
@@ -418,30 +452,40 @@ async def significance(
   for arm in ('promptfoo', 'strands'):
     if missing := items - scores[arm].keys():
       raise ValueError(f'{arm} did not score {len(missing)} graded answers, such as {min(missing)}')
-  wt_items = items & scores['wt'].keys()
-  if unscored := {item for item in items if item_lengths[item] is not None} - wt_items:
-    raise ValueError(
-      f'wt did not score {len(unscored)} graded answers that fit its context window, such as {min(unscored)}; '
-      'score them again'
-    )
   answer_pairs = _pairs(ANSWER_ARMS, ('promptfoo', 'strands'))
   rows += _clustered(
     'Answer ρ', f'Answer rho ({len(items)})', items, questions, finals, scores, answer_pairs, spearman, 'answer/full'
   )
+  if _ran(('wt',), scores):
+    wt_items = items & scores['wt'].keys()
+    if unscored := {item for item in items if item_lengths[item] is not None} - wt_items:
+      raise ValueError(
+        f'wt did not score {len(unscored)} graded answers that fit its context window, such as {min(unscored)}; '
+        'score them again'
+      )
+    rows += _clustered(
+      'Answer ρ',
+      f'Answer rho ({len(wt_items)} WT answers)',
+      wt_items,
+      questions,
+      finals,
+      scores,
+      [('main', 'wt'), ('main', 'openevals')],
+      spearman,
+      'answer/wt',
+      raw=[('main', 'openevals')],
+    )
+  plan_arms = _ran(PLAN_ARMS, pc)
   rows += _clustered(
-    'Answer ρ',
-    f'Answer rho ({len(wt_items)} WT answers)',
-    wt_items,
-    questions,
-    finals,
-    scores,
-    [('main', 'wt'), ('main', 'openevals')],
-    spearman,
-    'answer/wt',
-    raw=[('main', 'openevals')],
-  )
-  rows += _clustered(
-    'Plan AUROC', 'Plan AUROC (896)', traces, tasks, rewarded, pc, _pairs(PLAN_ARMS, ('strands',)), auroc, 'plan/full'
+    'Plan AUROC',
+    f'Plan AUROC ({len(traces)})',
+    traces,
+    tasks,
+    rewarded,
+    pc,
+    _pairs(plan_arms, ('strands',)),
+    auroc,
+    'plan/full',
   )
   parts = trace_length.terciles(item_lengths)
   for part in trace_length.PARTS:
@@ -460,7 +504,8 @@ async def significance(
       'Plan AUROC by trace length', test, scored, tasks, rewarded, pc, plan_pairs, auroc, f'plan/length/{part}'
     )
   rows += _length_rows(*claim_data)
-  rows += _list_rows(multi_gold.read_inputs(lists_dir))
+  if JUDGE.get() is None:
+    rows += _list_rows(multi_gold.read_inputs(lists_dir))
   rows = [
     row for row in rows if {'main' if arm.startswith('main') else arm for arm in (row['a'], row['b'])} <= set(arms)
   ]

@@ -123,9 +123,11 @@ async def trajectories(
   rewards_dir: Path,
   cohort_arms: Collection[str],
 ) -> tuple[list[tuple[JudgeRun, list[tuple[str, Trajectory]]]], set[str]]:
-  runs = [
+  finished = await finished_runs(db_manager)
+  runs = [run for run in judge_runs(finished, configurations, arms) if run.configuration.benchmark == 'tau2']
+  cohort = [
     run
-    for run in judge_runs(await finished_runs(db_manager), configurations, {*arms, *cohort_arms})
+    for run in judge_runs(finished, configurations, cohort_arms, campaign=True)
     if run.configuration.benchmark == 'tau2'
   ]
   async with UnitOfWork(db_manager) as uow:
@@ -135,13 +137,11 @@ async def trajectories(
     for row in rows
   }
   sources: dict[UUID, dict[UUID, tuple[float, bool, bool, str]]] = {}
-  for run in runs:
+  for run in (*runs, *cohort):
     if run.source_run_id not in sources:
       sources[run.source_run_id] = await _source(db_manager, run.source_run_id, rewards_dir, expected)
   found: list[tuple[JudgeRun, list[tuple[str, Trajectory]]]] = []
   for run in runs:
-    if run.arm not in arms:
-      continue
     scored: list[tuple[str, Trajectory]] = []
     computations, sample_ids = await load_attempts(db_manager, run.run_ids, PC_METRICS)
     for computation in computations:
@@ -152,8 +152,7 @@ async def trajectories(
       score, rewarded, follows, trace = sources[run.source_run_id][sample_ids[computation.evaluation_run_sample_id]]
       scored.append((trace, Trajectory(computation.score, score, rewarded, follows)))
     found.append((run, scored))
-  cohort = {run.source_run_id for run in runs if run.arm in cohort_arms}
-  return found, {trace for source in cohort for *_, trace in sources[source].values()}
+  return found, {trace for source in {run.source_run_id for run in cohort} for *_, trace in sources[source].values()}
 
 
 async def plans(

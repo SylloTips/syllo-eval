@@ -2,12 +2,13 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from statistics import StatisticsError, correlation, mean
 from typing import Any
+from uuid import UUID
 
 from syllo_eval.infrastructure import DatabaseManager
 
 from analysis import attribution, relevance
 from analysis.relevance import cohen_kappa
-from analysis.runs import finished_runs, gold_documents, judge_runs, rounded
+from analysis.runs import JudgeRun, finished_runs, gold_documents, judge_runs, rounded
 from analysis.scores import run_scores
 from config import Configuration
 
@@ -54,30 +55,33 @@ def retest_rows(values: Mapping[tuple[str, str, int], Mapping[Any, Any]]) -> lis
   return rows
 
 
+async def run_values(
+  db_manager: DatabaseManager, run: JudgeRun, gold: Mapping[UUID, frozenset[str]]
+) -> dict[tuple[str, str], dict[Any, Any]]:
+  benchmark, configuration = run.configuration.benchmark, run.configuration.id
+  values: defaultdict[tuple[str, str], dict[Any, Any]] = defaultdict(dict)
+  if benchmark != 'tau2':
+    for decision in await relevance.run_decisions(db_manager, run, gold):
+      values[(benchmark, 'Relevance')][(configuration, decision.sample_id, decision.item_id)] = decision.accepted
+  if benchmark == 'erb':
+    for decision in await attribution.run_decisions(db_manager, run, gold):
+      values[(benchmark, 'Attribution')][(configuration, decision.sample_id, decision.item_id)] = decision.accepted
+  for label, by_sample in (await run_scores(db_manager, run, gold)).items():
+    if label in SCORES:
+      values[(benchmark, label)].update({(configuration, sample_id): score for sample_id, score in by_sample.items()})
+  return values
+
+
 async def retest(
   db_manager: DatabaseManager, configurations: Sequence[Configuration], arms: Collection[str]
 ) -> list[dict[str, Any]]:
   gold = await gold_documents(db_manager)
   values: defaultdict[tuple[str, str, int], dict[Any, Any]] = defaultdict(dict)
   for run in judge_runs(await finished_runs(db_manager), configurations, arms):
-    benchmark, configuration = run.configuration.benchmark, run.configuration.id
-    if benchmark != 'tau2' and not run.reported:
+    if run.configuration.benchmark != 'tau2' and not run.reported:
       continue
-    if benchmark != 'tau2':
-      for decision in await relevance.run_decisions(db_manager, run, gold):
-        values[(benchmark, 'Relevance', run.repetition)][(configuration, decision.sample_id, decision.item_id)] = (
-          decision.accepted
-        )
-    if benchmark == 'erb':
-      for decision in await attribution.run_decisions(db_manager, run, gold):
-        values[(benchmark, 'Attribution', run.repetition)][(configuration, decision.sample_id, decision.item_id)] = (
-          decision.accepted
-        )
-    for label, by_sample in (await run_scores(db_manager, run, gold)).items():
-      if label in SCORES:
-        values[(benchmark, label, run.repetition)].update(
-          {(configuration, sample_id): score for sample_id, score in by_sample.items()}
-        )
+    for (benchmark, measure), found in (await run_values(db_manager, run, gold)).items():
+      values[(benchmark, measure, run.repetition)].update(found)
   return retest_rows(values)
 
 
