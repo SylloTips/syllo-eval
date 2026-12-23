@@ -278,6 +278,19 @@ class JudgeCliTest(unittest.TestCase):
       },
     )
 
+  def test_a_precision_only_pass_scores_only_the_arm_s_contextual_precision(self) -> None:
+    for arm, metric in (
+      ('main', 'contextual_precision_document_judge'),
+      ('sc', 'contextual_precision_document_judge_sc'),
+    ):
+      with self.subTest(arm=arm):
+        status, output = self._judge('--arm', arm, '--precision-only', '--judge', 'qwen4', unresolved=[])
+
+        self.assertEqual(status, 0, output)
+        kwargs = self.service.repeat_evaluation.call_args.kwargs
+        self.assertEqual(kwargs['metrics'], [metric])
+        self.assertEqual(kwargs['metadata']['step'], f'judge:{self.source_run}:{arm}:1:precision@qwen4')
+
   def test_a_samples_file_cannot_narrow_a_pilot(self) -> None:
     with redirect_stderr(io.StringIO()) as errors:
       status, _ = self._judge('--arm', 'main', '--pilot', '--samples-file', 'annotated.txt', unresolved=[])

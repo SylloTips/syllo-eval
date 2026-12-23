@@ -20,6 +20,9 @@ import psycopg
 
 from syllo_eval.evaluation.metrics.contracts import EvaluationMetric
 from syllo_eval.evaluation.metrics.implementations.answer.correctness_judge import AnswerCorrectnessJudgeMetric
+from syllo_eval.evaluation.metrics.implementations.rag.contextual_precision_judge import (
+  ContextualPrecisionDocumentJudgeMetric,
+)
 from syllo_eval.evaluation.metrics.implementations.rag.contextual_recall_judge import BaseContextualRecallJudgeMetric
 from syllo_eval.infrastructure import DatabaseManager
 from syllo_eval.infrastructure.arize import PhoenixClient
@@ -436,6 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
   only = judge.add_mutually_exclusive_group()
   only.add_argument('--recall-only', action='store_true', help="Score only the arm's contextual recall.")
   only.add_argument('--answer-only', action='store_true', help="Score only the arm's answer correctness.")
+  only.add_argument('--precision-only', action='store_true', help="Score only the arm's contextual precision.")
   scope = judge.add_mutually_exclusive_group()
   scope.add_argument('--pilot', action='store_true', help="Score only the benchmark's pilot samples (judge.yaml).")
   scope.add_argument(
@@ -1326,7 +1330,9 @@ async def _judge(args: argparse.Namespace) -> int:
     return 2
   judge_config, judge_settings = judge_setup
   manifest = Manifest(args.manifest)
-  only = ':recall' if args.recall_only else ':answer' if args.answer_only else ''
+  only = (
+    ':recall' if args.recall_only else ':answer' if args.answer_only else ':precision' if args.precision_only else ''
+  )
   base_step = _ablation_step(f'judge:{args.source_run}:{args.arm}:{args.repetition}{only}', args)
   chain = _step_chain(manifest, base_step)
   step = base_step
@@ -1370,6 +1376,8 @@ async def _judge(args: argparse.Namespace) -> int:
         metrics = [metric for metric in metrics if isinstance(metric, BaseContextualRecallJudgeMetric)]
       if args.answer_only:
         metrics = [metric for metric in metrics if isinstance(metric, AnswerCorrectnessJudgeMetric)]
+      if args.precision_only:
+        metrics = [metric for metric in metrics if isinstance(metric, ContextualPrecisionDocumentJudgeMetric)]
       if not metrics:
         raise ValueError(f'the {args.arm} arm does not apply to {configuration.benchmark}')
       metric_names = [metric.name for metric in metrics]

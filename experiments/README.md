@@ -625,7 +625,8 @@ poetry run syllo-exp strands --source-run <collection run id> --judge qwen4 --re
   they list, so these runs never join the shared judge's.
 - **Samples:** `--samples-file` scores only the sample ids it lists, one per line, each with a trace in the source
   run; its file name without the extension joins the step, before `@<name>`. A retry takes the same `--judge` and
-  `--samples-file` to find its step. `judge --answer-only` scores only Answer Correctness, as its own step (`:answer`).
+  `--samples-file` to find its step. `judge --answer-only` scores only Answer Correctness, as its own step (`:answer`), and
+  `judge --precision-only` only the arm's contextual precision (`:precision`).
 - **Long inputs:** llama.cpp refuses a prompt longer than its context with an error that the judge counts as a
   provider failure, so the sample stays unresolved and `--retry` can score it on a server with a longer context.
 - **Verdict store:** the CP verdict store keys verdicts by model, temperature and thinking level, not by reasoning
