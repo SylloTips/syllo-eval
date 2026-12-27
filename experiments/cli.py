@@ -1470,8 +1470,8 @@ def _judge_setup(config: ExperimentConfig, args: argparse.Namespace) -> tuple[Ju
 
 
 def _judge_fields(judge_config: JudgeConfig, fields: Sequence[str]) -> dict[str, Any]:
-  effort = ('reasoning_effort',) if judge_config.reasoning_effort is not None else ()
-  return judge_config.model_dump(include={*fields, *effort})
+  optional = {name for name in ('reasoning_effort', 'extra_body') if getattr(judge_config, name) is not None}
+  return judge_config.model_dump(include={*fields, *optional})
 
 
 def _ablation_step(step: str, args: argparse.Namespace) -> str:

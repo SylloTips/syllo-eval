@@ -329,7 +329,11 @@ class OpenJudgeClientTest(unittest.IsolatedAsyncioTestCase):
 
   async def test_an_openai_compatible_judge_gets_the_schema_as_structured_output_as_gemini_does(self) -> None:
     config = _judge_config(
-      provider='openai', base_url='http://127.0.0.1:8091/v1', reasoning_effort='high', thinking_level=None
+      provider='openai',
+      base_url='http://127.0.0.1:8091/v1',
+      reasoning_effort='high',
+      thinking_level=None,
+      extra_body={'provider': {'only': ['a']}},
     )
     with patch('judge.LangChainLlmJudgeClient') as client_class:
       async with open_judge_client(config, OpenAIJudgeSettings(api_key='test-key')) as client:
@@ -345,6 +349,7 @@ class OpenJudgeClientTest(unittest.IsolatedAsyncioTestCase):
       (chat_model.openai_api_base, chat_model.reasoning_effort, chat_model.max_retries, chat_model.request_timeout),
       ('http://127.0.0.1:8091/v1', 'high', 7, 300),
     )
+    self.assertEqual(chat_model.extra_body, {'provider': {'only': ['a']}})
     self.assertTrue(chat_model.root_async_client.is_closed())
 
 

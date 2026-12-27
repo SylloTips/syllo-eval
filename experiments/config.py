@@ -46,6 +46,7 @@ class JudgeConfig(_ConfigModel):
   thinking_level: Literal['minimal', 'low', 'medium', 'high'] | None = None
   base_url: str | None = None
   reasoning_effort: str | None = None
+  extra_body: dict[str, JsonValue] | None = None
   timeout_seconds: float = Field(gt=0)
   max_retries: int = Field(ge=1)
   output_attempts: int = Field(ge=1)
@@ -54,6 +55,10 @@ class JudgeConfig(_ConfigModel):
   output_token_limit: int = Field(gt=0)
   # Prices the judge's usage in `syllo-exp analyze costs`.
   prices: JudgePrices | None = None
+
+  def verdict_scope(self) -> str:
+    routing = {'extra_body'} if self.extra_body is not None else set()
+    return self.model_dump_json(include={'model', 'temperature', 'thinking_level', *routing})
 
 
 class EmbeddingConfig(_ConfigModel):

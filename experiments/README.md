@@ -615,23 +615,27 @@ poetry run syllo-exp strands --source-run <collection run id> --judge qwen4 --re
 - **What it does:** `--judge <name>`, on `judge` and on every baseline command, scores with a judge of
   `judges` in `configs/models.yaml` instead of the shared judge. `qwen4` is Qwen4-35B-A3B behind the
   OpenAI-compatible API of a local llama.cpp server ([`METHODOLOGY.md`](METHODOLOGY.md), Judge-model ablation).
+  `gemma4` is Gemma 4 31B on OpenRouter, a paid API. Its `extra_body`, which every request carries, pins one
+  provider, so one precision of the model scores everything, and its `output_token_limit` must fit that provider's: check
+  both together.
 - **Same requests:** each framework sends the prompts, schemas, output budgets and attempts it sends the shared judge,
   which differ by framework and metric. Syllo-eval's metrics ask for their schema as structured output (`json_schema`), as with Gemini;
   OpenEvals and AgentEvals send theirs as a forced tool call, since llama.cpp does not show a `json_schema` to the model;
   Strands formats its calls with its OpenAI model, without streaming, instead of its Gemini model. Gemini's explicit
   prompt cache is not used.
 - **Arm and step:** the runs record the arm as `<arm>@<name>`, such as `main@qwen4`, and the judge settings with the
-  reasoning effort; the step ends with `@<name>`, before `:pilot` or `:retry-<n>`. The analyses read only the arms
-  they list, so these runs never join the shared judge's.
+  reasoning effort and any `extra_body`; the step ends with `@<name>`, before `:pilot` or `:retry-<n>`. The analyses
+  read only the arms they list, so these runs never join the shared judge's.
 - **Samples:** `--samples-file` scores only the sample ids it lists, one per line, each with a trace in the source
   run; its file name without the extension joins the step, before `@<name>`. A retry takes the same `--judge` and
   `--samples-file` to find its step. `judge --answer-only` scores only Answer Correctness, as its own step (`:answer`), and
   `judge --precision-only` only the arm's contextual precision (`:precision`).
 - **Long inputs:** llama.cpp refuses a prompt longer than its context with an error that the judge counts as a
   provider failure, so the sample stays unresolved and `--retry` can score it on a server with a longer context.
-- **Verdict store:** the CP verdict store keys verdicts by model, temperature and thinking level, not by reasoning
-  effort: score CP with one effort per model, or give the other effort its own store.
-- **Requirements:** the database and `OPENAI_API_KEY`, which holds the server's key. No agent is called.
+- **Verdict store:** the CP verdict store keys verdicts by model, temperature, thinking level and `extra_body`, not by
+  reasoning effort: score CP with one effort per model, or give the other effort its own store.
+- **Requirements:** the database and `OPENAI_API_KEY`, which holds the server's key (for `gemma4`, the OpenRouter
+  key). No agent is called.
 
 ## Baselines at a glance
 

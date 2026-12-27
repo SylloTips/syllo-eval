@@ -442,7 +442,7 @@ async def open_promptfoo_judge(
   are reused across runs, as the main arm reuses its CP verdicts."""
   chat_model = build_chat_model(config, settings)
   # A stored grading holds promptfoo's prompt and parsing as well as the judge's reply.
-  scope = f'{config.model_dump_json(include={"model", "temperature", "thinking_level"})}\0promptfoo {PROMPTFOO_VERSION}'
+  scope = f'{config.verdict_scope()}\0promptfoo {PROMPTFOO_VERSION}'
   verdicts = None if verdict_store is None else VerdictStore(verdict_store, scope)
   try:
     async with open_promptfoo_worker(PromptfooWorkerSettings().node) as worker:

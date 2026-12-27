@@ -202,6 +202,7 @@ def build_chat_model(config: JudgeConfig, settings: JudgeSettings) -> JudgeChatM
       timeout=config.timeout_seconds,
       max_retries=config.max_retries,
       reasoning_effort=config.reasoning_effort,
+      extra_body=config.extra_body,
       use_responses_api=False,
     )
   return ChatGoogleGenerativeAI(
@@ -251,7 +252,7 @@ async def open_judge_client(
     )
   judge: LlmJudgeClient = ConfiguredTemperatureJudgeClient(client, config.temperature)
   if verdict_store is not None:
-    scope = f'{config.model_dump_json(include={"model", "temperature", "thinking_level"})}\0{repetition}'
+    scope = f'{config.verdict_scope()}\0{repetition}'
     judge = StoredPrecisionJudgeClient(judge, verdict_store, scope)
   try:
     yield ReusingJudgeClient(judge)

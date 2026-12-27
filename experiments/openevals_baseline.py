@@ -423,8 +423,7 @@ async def open_openevals_judge(
   """Yield the shared judge as OpenEvals calls it: the model, temperature, concurrency and retries of ``config``.
   With ``verdict_store``, relevance verdicts are reused across runs, as the main arm reuses its CP verdicts."""
   chat_model = build_chat_model(config, settings)
-  scope = config.model_dump_json(include={'model', 'temperature', 'thinking_level'})
-  verdicts = None if verdict_store is None else VerdictStore(verdict_store, scope)
+  verdicts = None if verdict_store is None else VerdictStore(verdict_store, config.verdict_scope())
   try:
     yield OpenEvalsJudge(
       chat_model,

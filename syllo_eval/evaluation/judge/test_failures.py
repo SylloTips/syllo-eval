@@ -1,7 +1,10 @@
 import unittest
+from unittest.mock import MagicMock
 
 import httpx
 from langchain_core.exceptions import ContextOverflowError
+from openai import APITimeoutError, LengthFinishReasonError
+from openai.types.chat import ChatCompletion
 
 from syllo_eval.evaluation.judge.base import LlmJudgeResponse
 from syllo_eval.evaluation.judge.batch import judge_batch
@@ -26,7 +29,15 @@ class ClassifyJudgeErrorTest(unittest.TestCase):
         None,
         JudgeFailureKind.CONTEXT_OVERFLOW,
       ),
+      (
+        ExternalServiceError(
+          'judge', 'judge', LengthFinishReasonError(completion=ChatCompletion.model_construct(usage=None))
+        ),
+        None,
+        JudgeFailureKind.TRUNCATED,
+      ),
       (ExternalServiceError('judge', 'judge', httpx.ReadTimeout('slow')), None, JudgeFailureKind.TIMEOUT),
+      (ExternalServiceError('judge', 'judge', APITimeoutError(request=MagicMock())), None, JudgeFailureKind.TIMEOUT),
       (ExternalServiceError('judge', 'judge', _GatewayTimeout('deadline exceeded')), None, JudgeFailureKind.TIMEOUT),
       (ExternalServiceError('judge', 'judge', RuntimeError('500 internal')), None, JudgeFailureKind.PROVIDER),
     ]
