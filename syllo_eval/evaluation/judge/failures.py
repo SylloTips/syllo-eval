@@ -48,7 +48,7 @@ def split_judge_usage(result: MetricComputationResult) -> tuple[MetricComputatio
 
 def classify_judge_error(error: BaseException, max_output_tokens: int | None = None) -> JudgeFailureKind:
   if isinstance(error, DataMappingError):
-    if output_reached_limit(getattr(error, 'usage', None), max_output_tokens):
+    if getattr(error, 'truncated', False) or output_reached_limit(getattr(error, 'usage', None), max_output_tokens):
       return JudgeFailureKind.TRUNCATED
     return JudgeFailureKind.INVALID_OUTPUT
   causes = list(_causes(error))

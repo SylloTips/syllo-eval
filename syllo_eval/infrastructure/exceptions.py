@@ -141,3 +141,4 @@ class JudgeOutputError(DataMappingError):
   ):
     super().__init__(source, message, original_error)
     self.usage = usage
+    self.truncated = False

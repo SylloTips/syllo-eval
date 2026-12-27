@@ -81,8 +81,14 @@ class LangChainLlmJudgeClient:
         raise DataMappingError(self._provider_name, 'structured output runnable did not return an AI message')
       # A response that cannot be used still cost its tokens.
       usages.append(self._usage(raw))
+      cut = (
+        raw.response_metadata.get('finish_reason') == 'length'
+        or (raw.response_metadata.get('incomplete_details') or {}).get('reason') == 'max_output_tokens'
+      )
       try:
         output = self._output(request, result, raw)
+        if cut:
+          raise JudgeOutputError(self._provider_name, 'the reply was cut at its token limit')
       except JudgeOutputError as error:
         logger.warning(
           'Judge output rejected: %s',
@@ -100,11 +106,8 @@ class LangChainLlmJudgeClient:
             ensure_ascii=False,
           ),
         )
-        if (
-          len(usages) >= self._output_attempts
-          or _refusal(raw) is not None
-          or output_reached_limit(usages[-1], request.max_output_tokens)
-        ):
+        error.truncated = cut or output_reached_limit(usages[-1], request.max_output_tokens)
+        if len(usages) >= self._output_attempts or _refusal(raw) is not None or error.truncated:
           error.usage = usages[-1]
           error.retry_usage = aggregate_usage(usages[:-1])
           raise
@@ -192,6 +195,8 @@ class LangChainLlmJudgeClient:
         'input_tokens': legacy.get('prompt_tokens'),
         'output_tokens': legacy.get('completion_tokens'),
         'total_tokens': legacy.get('total_tokens'),
+        'input_token_details': {'cache_read': (legacy.get('prompt_tokens_details') or {}).get('cached_tokens')},
+        'output_token_details': {'reasoning': (legacy.get('completion_tokens_details') or {}).get('reasoning_tokens')},
       }
     # Detail counts are kept only when the provider reports them: a missing count is unknown, not zero.
     usage['cached_input_tokens'] = (usage.get('input_token_details') or {}).get('cache_read')

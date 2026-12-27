@@ -724,10 +724,49 @@ class TestSelfHostedServers(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(result['metadata']['failure'], JudgeFailureKind.PROVIDER)
 
   async def test_a_chat_reply_cut_at_the_output_limit_is_truncated_and_keeps_its_usage(self) -> None:
-    result = await self._failure(200, self._completion('{"score": 1, "reas', 'length', 'b13723-a08d6ab7'))
+    body = self._completion('{"score": 1, "reas', 'length', 'b13723-a08d6ab7')
+    body['usage'] |= {
+      'prompt_tokens_details': {'cached_tokens': 100},
+      'completion_tokens_details': {'reasoning_tokens': 5},
+    }
+    result = await self._failure(200, body)
 
     self.assertEqual(result['metadata']['failure'], JudgeFailureKind.TRUNCATED)
-    self.assertEqual(result['metadata']['judge_usage'], {'input_tokens': 200, 'output_tokens': 12, 'total_tokens': 212})
+    self.assertEqual(
+      result['metadata']['judge_usage'],
+      {
+        'input_tokens': 200,
+        'output_tokens': 12,
+        'total_tokens': 212,
+        'cached_input_tokens': 100,
+        'reasoning_tokens': 5,
+      },
+    )
+
+  @staticmethod
+  def _incomplete_response(text: str) -> dict[str, Any]:
+    content = [{'type': 'output_text', 'text': text, 'annotations': []}]
+    return {
+      'id': 'r',
+      'object': 'response',
+      'created_at': 0,
+      'model': 'm',
+      'status': 'incomplete',
+      'incomplete_details': {'reason': 'max_output_tokens'},
+      'output': [{'type': 'message', 'id': 'x', 'role': 'assistant', 'status': 'incomplete', 'content': content}],
+      'parallel_tool_calls': False,
+      'tool_choice': 'auto',
+      'tools': [],
+    }
+
+  async def test_a_reply_cut_before_the_output_limit_is_truncated_and_not_retried(self) -> None:
+    for text in ('{"score": 1, "reas', '{"score": 1, "reasoning": "cut'):
+      chat = self._completion(text, 'length', 'b13723-a08d6ab7')
+      chat['usage'] = {'prompt_tokens': 200, 'completion_tokens': 8, 'total_tokens': 208}
+      for use_responses_api, body in ((False, chat), (True, self._incomplete_response(text))):
+        with self.subTest(text=text, use_responses_api=use_responses_api):
+          result = await self._failure(200, body, use_responses_api=use_responses_api)
+          self.assertEqual(result['metadata']['failure'], JudgeFailureKind.TRUNCATED)
 
   async def test_a_reply_of_ollamas_chat_api_is_rejected_since_its_prompt_may_have_been_cut(self) -> None:
     for content, finish_reason in (('{"score": 1, "reasoning": "ok"}', 'stop'), ('{"score": 1, "reas', 'length')):
