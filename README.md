@@ -38,8 +38,8 @@ source. [Metrics](#metrics) explains how it scores the answers.
   `brew install libpq` or `apt install libpq5`
 - A Phoenix instance, a Langfuse project or a LangSmith project that your agent reports traces to, or your own trace
   source client
-- Optional: an OpenAI-compatible or Gemini API key for the LLM-judge metrics, and an
-  [Orbitals](https://orbitals.principled.app) API key for the claim-extractor metrics
+- Optional: an OpenAI-compatible or Gemini API key, or [a model you host yourself](#self-hosted-judge-models), for the
+  LLM-judge metrics, and an [Orbitals](https://orbitals.principled.app) API key for the claim-extractor metrics
 
 ## Quick start
 
@@ -688,8 +688,8 @@ In Python, you can build `Settings` directly instead.
 | `LANGSMITH_PROJECT`, `LANGSMITH_WORKSPACE_ID` | `default`, — | Project the agent traces to, and the workspace of a key that works in several |
 | `LANGSMITH_REQUEST_ID_METADATA_KEY` | `request_id` | Root-run metadata key matched against the request ID |
 | `LLM_JUDGE_PROVIDER` | — | `openai` or `gemini`; enables the judge metrics |
-| `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | —, `https://api.openai.com/v1`, `gpt-5-mini` | OpenAI judge |
-| `OPENAI_USE_RESPONSES_API` | `true` | Set to `false` for OpenAI-compatible endpoints without the Responses API |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | —, `https://api.openai.com/v1`, `gpt-5-mini` | OpenAI judge, or a [self-hosted](#self-hosted-judge-models) one |
+| `OPENAI_USE_RESPONSES_API` | `true` | Set to `false` for OpenAI-compatible endpoints without the Responses API; llama.cpp, Ollama and vLLM have it |
 | `GOOGLE_API_KEY`, `GEMINI_MODEL` | —, `gemini-3.1-flash-lite` | Gemini judge |
 | `LLM_JUDGE_MAX_CONCURRENT_REQUESTS` | `5` | Concurrent judge requests |
 | `OPENAI_OUTPUT_ATTEMPTS`, `GEMINI_OUTPUT_ATTEMPTS` | `3` | Attempts per judge call while the output does not parse or validate; a refusal or an output at its token limit is not retried, and every attempt's usage is counted |
@@ -706,6 +706,46 @@ In Python, you can build `Settings` directly instead.
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 `syllo_eval/settings.py` lists every option, including timeouts and retry backoffs.
+
+### Self-hosted judge models
+
+The `openai` judge also works with a model that you serve with [llama.cpp](https://github.com/ggml-org/llama.cpp),
+[Ollama](https://ollama.com) or [vLLM](https://docs.vllm.ai), so the judge prompts stay on your own machines. Only the
+`_claim_extractor` metrics still call Orbitals. All three servers offer OpenAI's API, so the same settings work for
+each:
+
+```bash
+LLM_JUDGE_PROVIDER=openai
+OPENAI_BASE_URL=http://localhost:11434/v1
+OPENAI_MODEL=<model>                  # as the server lists it under /v1/models
+OPENAI_API_KEY=local                  # any text, unless the server was started with a key
+OPENAI_TIMEOUT_SECONDS=600
+LLM_JUDGE_MAX_CONCURRENT_REQUESTS=1
+```
+
+| Server | Start it with | `OPENAI_BASE_URL` | Tested version |
+|---|---|---|---|
+| llama.cpp | `llama-server -m <model>.gguf -c 32768 --port 8080` | `http://localhost:8080/v1` | b13723 |
+| Ollama | `OLLAMA_CONTEXT_LENGTH=32768 ollama serve` | `http://localhost:11434/v1` | 0.40.26 |
+| vLLM | `vllm serve <model> --max-model-len 32768` | `http://localhost:8000/v1` | 0.36.0 |
+
+- **Context size:** set it explicitly, as above. A judge prompt holds the answer and often everything the agent
+  retrieved, while Ollama's default context is only 4,096 tokens on a machine with less than 24 GB of GPU memory. A
+  prompt that does not fit fails its metric as `context_overflow`. vLLM also refuses every call whose output limit is
+  above the context size, and built-in metrics set limits of up to 8,000 tokens.
+- **Responses API:** leave `OPENAI_USE_RESPONSES_API` at `true`. With `false`, Ollama cuts the start of a long prompt,
+  and with it the judge's instructions, without reporting it. The judge therefore rejects every reply that Ollama gives
+  that way.
+- **Model name:** always set it. llama.cpp answers with the model it has loaded whatever name it is sent, while the
+  run's `config` records the name you set.
+- **Speed:** a request's timeout also runs while the request waits for its turn. Ollama answers one request at a time by
+  default, so raise `LLM_JUDGE_MAX_CONCURRENT_REQUESTS` only as far as the server works in parallel.
+- **Thinking models on vLLM:** also pass `--reasoning-parser <name>`, such as `qwen3`. Without it, vLLM forces JSON from
+  the first token, so the model answers without thinking first.
+- **Small models:** the prompt asks for JSON of a given shape, and a small model may get the shape wrong. The metric
+  then fails as `invalid_output`.
+- **Docker:** inside a container, `localhost` is the container itself. With Docker Desktop, use
+  `http://host.docker.internal:<port>/v1`.
 
 ### Personal data masking
 

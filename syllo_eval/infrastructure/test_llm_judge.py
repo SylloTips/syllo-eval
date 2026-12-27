@@ -654,6 +654,101 @@ class TestJudgeOptionsReachTheProvider(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((bodies[-1].get('temperature'), bodies[-1]['max_completion_tokens']), (temperature, 123))
 
 
+class TestSelfHostedServers(unittest.IsolatedAsyncioTestCase):
+  """The replies of llama.cpp b13723, Ollama 0.40.26 and vLLM 0.36.0, through the real LangChain and OpenAI clients."""
+
+  async def _failure(self, status: int, body: dict[str, Any], *, use_responses_api: bool = False) -> dict[str, Any]:
+    config = OpenAIJudgeSettings(
+      api_key='local', base_url='http://judge.invalid/v1', model='m', use_responses_api=use_responses_api, max_retries=1
+    )
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+      requests.append(request)
+      return httpx.Response(status, json=body)
+
+    chat_model = ChatOpenAI(
+      model=config.model,
+      api_key=SecretStr('local'),
+      base_url=config.base_url,
+      use_responses_api=use_responses_api,
+      http_async_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    client = OpenAILlmJudgeClient(config, max_concurrent_requests=1, chat_model=chat_model)
+    request = LlmJudgeRequest(
+      system_prompt='system', user_prompt='user', response_model=JudgeScorePayload, max_output_tokens=12
+    )
+    with self.assertRaises(InfrastructureError) as raised:
+      await client.judge(request)
+    self.assertEqual(len(requests), 1)
+    return judge_failure_result(raised.exception, [], max_output_tokens=12).model_dump()
+
+  @staticmethod
+  def _completion(content: str, finish_reason: str, system_fingerprint: str) -> dict[str, Any]:
+    message = {'role': 'assistant', 'content': content}
+    return {
+      'id': 'c',
+      'object': 'chat.completion',
+      'created': 0,
+      'model': 'm',
+      'system_fingerprint': system_fingerprint,
+      'choices': [{'index': 0, 'finish_reason': finish_reason, 'message': message}],
+      'usage': {'prompt_tokens': 200, 'completion_tokens': 12, 'total_tokens': 212},
+    }
+
+  async def test_a_prompt_longer_than_the_servers_context_is_a_context_overflow(self) -> None:
+    llama_cpp = 'request (7986 tokens) exceeds the available context size (4096 tokens), try increasing it'
+    errors: dict[str, dict[str, Any]] = {
+      'llama.cpp': {'code': 400, 'message': llama_cpp, 'type': 'exceed_context_size_error', 'n_ctx': 4096},
+      'ollama': {'code': None, 'message': llama_cpp, 'type': 'invalid_request_error', 'param': None},
+      'ollama, prompt that fills the context': {
+        'code': None,
+        'message': 'the prompt is longer than the context length currently available to the model; shorten the prompt',
+        'type': 'invalid_request_error',
+      },
+      'vllm': {
+        'code': 400,
+        'message': "This model's maximum context length is 4096 tokens. However, your prompt contains at least 4097 "
+        'input tokens, which exceeds this limit even without any output tokens.',
+        'type': 'BadRequestError',
+      },
+    }
+    for server, error in errors.items():
+      for use_responses_api in (False, True):
+        with self.subTest(server=server, use_responses_api=use_responses_api):
+          result = await self._failure(400, {'error': error}, use_responses_api=use_responses_api)
+          self.assertEqual(result['metadata']['failure'], JudgeFailureKind.CONTEXT_OVERFLOW)
+          self.assertIn(error['message'], result['error_message'])
+
+    result = await self._failure(400, {'error': {'code': 400, 'message': 'invalid temperature', 'type': 'e'}})
+    self.assertEqual(result['metadata']['failure'], JudgeFailureKind.PROVIDER)
+
+  async def test_a_chat_reply_cut_at_the_output_limit_is_truncated_and_keeps_its_usage(self) -> None:
+    result = await self._failure(200, self._completion('{"score": 1, "reas', 'length', 'b13723-a08d6ab7'))
+
+    self.assertEqual(result['metadata']['failure'], JudgeFailureKind.TRUNCATED)
+    self.assertEqual(result['metadata']['judge_usage'], {'input_tokens': 200, 'output_tokens': 12, 'total_tokens': 212})
+
+  async def test_a_reply_of_ollamas_chat_api_is_rejected_since_its_prompt_may_have_been_cut(self) -> None:
+    for content, finish_reason in (('{"score": 1, "reasoning": "ok"}', 'stop'), ('{"score": 1, "reas', 'length')):
+      with self.subTest(finish_reason=finish_reason):
+        result = await self._failure(200, self._completion(content, finish_reason, 'fp_ollama'))
+        self.assertIn('use_responses_api', result['error_message'])
+        self.assertEqual(result['metadata']['failure'], JudgeFailureKind.PROVIDER)
+        self.assertEqual(result['metadata']['judge_usage']['input_tokens'], 200)
+
+  async def test_closing_a_judge_leaves_the_next_one_of_the_process_open(self) -> None:
+    config = LlmJudgeSettings(provider='openai', openai=OpenAIJudgeSettings(api_key='key'))
+    first, second = (build_llm_judge_client(config) for _ in range(2))
+    assert isinstance(first, OpenAILlmJudgeClient) and isinstance(second, OpenAILlmJudgeClient)
+
+    await first.aclose()
+
+    self.assertTrue(first._chat_model.root_async_client.is_closed())
+    self.assertFalse(second._chat_model.root_async_client.is_closed())
+    await second.aclose()
+
+
 class TestLlmJudgeFactory(unittest.TestCase):
   def test_factory_returns_none_when_provider_is_disabled(self) -> None:
     config = LlmJudgeSettings(
