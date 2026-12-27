@@ -20,17 +20,19 @@ class _OrbitalsResponse(BaseModel):
 
 
 class OrbitalsClaimExtractorClient:
-  """HTTP client for Orbitals ClaimExtractor."""
+  """HTTP client for Orbitals ClaimExtractor, on the hosted service or on a self-hosted server."""
 
   _EXTRACT_PATH = '/orbitals/claim-extractor/extract'
 
   def __init__(self, config: OrbitalsSettings, client: httpx.AsyncClient | None = None):
-    api_key = config.api_key
-    if api_key is None:
+    if not config.enabled:
       raise ConfigurationError('orbitals', 'api_key', 'must be configured')
+    if config.api_key is None and 'claim_extractor_model' not in config.model_fields_set:
+      # Only the hosted service has the default model: a self-hosted server answers its name with a bare error 500.
+      raise ConfigurationError('orbitals', 'claim_extractor_model', 'must name the model of the self-hosted server')
 
     self._config = config
-    self._api_key = api_key
+    self._headers = {} if config.api_key is None else {'X-API-Key': config.api_key}
     self._client = client or httpx.AsyncClient(timeout=config.timeout_seconds)
     self._owns_client = client is None
 
@@ -45,7 +47,7 @@ class OrbitalsClaimExtractorClient:
     try:
       response = await self._client.post(
         f'{self._config.base_url.rstrip("/")}{self._EXTRACT_PATH}',
-        headers={'X-API-Key': self._api_key},
+        headers=self._headers,
         json=body,
       )
       response.raise_for_status()

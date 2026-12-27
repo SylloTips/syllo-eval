@@ -231,7 +231,7 @@ class TestEvaluationService(unittest.IsolatedAsyncioTestCase):
         SimpleNamespace(
           llm_judge=SimpleNamespace(provider=None),
           pii_masking=PiiMaskingSettings(enabled=False),
-          orbitals=SimpleNamespace(api_key=None),
+          orbitals=SimpleNamespace(enabled=False),
           evaluation=SimpleNamespace(latency_sla_seconds=None),
         ),
       ),
@@ -460,7 +460,7 @@ class TestEvaluationService(unittest.IsolatedAsyncioTestCase):
         SimpleNamespace(
           llm_judge=SimpleNamespace(provider=None),
           pii_masking=PiiMaskingSettings(enabled=False),
-          orbitals=SimpleNamespace(api_key=None),
+          orbitals=SimpleNamespace(enabled=False),
           evaluation=SimpleNamespace(latency_sla_seconds=None),
         ),
       ),
@@ -524,7 +524,7 @@ class TestEvaluationService(unittest.IsolatedAsyncioTestCase):
         SimpleNamespace(
           llm_judge=SimpleNamespace(provider=None),
           pii_masking=PiiMaskingSettings(enabled=False),
-          orbitals=SimpleNamespace(api_key=None),
+          orbitals=SimpleNamespace(enabled=False),
           evaluation=SimpleNamespace(latency_sla_seconds=None),
         ),
       ),

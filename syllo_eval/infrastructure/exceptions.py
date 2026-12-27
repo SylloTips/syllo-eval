@@ -111,7 +111,8 @@ class ExternalServiceError(InfrastructureError):
     self.original_error = original_error
     message = f'External service error in {service}.{operation}'
     if original_error is not None:
-      message += f': {original_error}'
+      # Some errors, such as httpx's timeouts, have no text of their own.
+      message += f': {str(original_error) or type(original_error).__name__}'
     super().__init__(message)
 
 
@@ -140,3 +141,4 @@ class JudgeOutputError(DataMappingError):
   ):
     super().__init__(source, message, original_error)
     self.usage = usage
+    self.truncated = False
