@@ -765,6 +765,10 @@ poetry run syllo-exp promptfoo --source-run <collection run id> --retry <run id>
   Setup) and stops it at the end. The worker runs promptfoo's checks and sends each of their judge calls back to
   Python, which calls the shared judge and records the call. A Node.js older than 22.22, or an installed promptfoo
   other than the pinned one, fails the step before any scoring.
+- **Quoted sentences:** context relevance takes only sentences copied exactly from the document, and rejects a reply
+  whose sentences are wrapped in quotation marks, as some judges write them. A reply rejected for this is graded once
+  more by promptfoo, without a new judge call, after removing the list marker, quotation marks and emphasis around each
+  line. This is our adaptation: the prompt is promptfoo's own, and replies it accepts are never changed.
 - **Run metadata, manifest, completion and retries:** as for the OpenEvals baseline, with the arm `promptfoo`, the step
   `promptfoo:<source run>`, followed by `:<metrics>` when `--metrics` selects them, and the promptfoo version.
 - **Requirements and cost:** as for the DeepEval baseline, plus the worker's Node.js and packages.

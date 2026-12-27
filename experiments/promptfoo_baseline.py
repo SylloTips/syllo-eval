@@ -66,6 +66,8 @@ METRIC_KEYS = ('relevance', 'recall', 'answer')
 _SETUP = 'The worker needs Node.js 22.22 or later (PROMPTFOO_WORKER_NODE) and `npm ci` in experiments/promptfoo_worker.'
 _ROLES: dict[str, type[BaseMessage]] = {'system': SystemMessage, 'user': HumanMessage, 'assistant': AIMessage}
 _NUMBERED = re.compile(r'\W*(\d+)[.)](?!\d)')
+_NOT_QUOTED = 'Grader output does not quote the provided context'
+_LIST_MARKER = re.compile(r'^\s*(?:\d+[.)]|[-*•])\s+')
 
 
 class PromptfooWorkerSettings(EnvSettings):
@@ -253,6 +255,16 @@ class PromptfooJudge:
       raise PromptfooWorkerError(f'A {assertion["type"]} check made {len(responses)} judge calls instead of one.')
     [response] = responses
     metadata = result.get('metadata') or {}
+    if metadata.get('graderError') and result['reason'] == _NOT_QUOTED:
+
+      async def unformatted(_: str) -> LlmJudgeResponse[JudgeText]:
+        return response.model_copy(update={'output': JudgeText(text=_unformatted(response.output.text))})
+
+      regraded, _ = await self._worker.check(
+        unformatted, assertion=assertion, variables=variables, prompt=prompt, output=output
+      )
+      if (regraded.get('metadata') or {}).get('extractedSentences'):
+        result, metadata = regraded, regraded['metadata']
     if metadata.get('graderError'):
       message = f'promptfoo could not read the judge output: {result["reason"]}'
       raise JudgeOutputError(PROVIDER, message, usage=response.usage)
@@ -264,6 +276,10 @@ class PromptfooJudge:
       metadata=metadata,
     )
     return LlmJudgeResponse[PromptfooGrade].model_validate({**response.model_dump(exclude={'output'}), 'output': grade})
+
+
+def _unformatted(text: str) -> str:
+  return '\n'.join(_LIST_MARKER.sub('', line).strip(' \t"“”\'‘’*`') for line in text.split('\n'))
 
 
 def _documents(items: Sequence[RetrievedItem]) -> list[JsonValue]:

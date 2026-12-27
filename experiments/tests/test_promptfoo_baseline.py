@@ -204,6 +204,24 @@ class PromptfooJudgeTest(unittest.IsolatedAsyncioTestCase):
     self.assertIn('promptfoo could not read the judge output: Could not extract JSON', str(raised.exception))
     self.assertEqual(raised.exception.usage, USAGE)
 
+  async def test_a_relevance_reply_rejected_for_its_formatting_is_graded_again_without_it(self) -> None:
+    text = '**Relevant sentences:**\n\n- "Dana approved it."\n2. “It was in May.”'
+
+    def grading(check: dict[str, Any], reply: str) -> dict[str, Any]:
+      if '"' in reply:
+        return graded(False, 0.0, 'Grader output does not quote the provided context', graderError=True)
+      return graded(True, extractedSentences=reply.split('\n')[2:])
+
+    chat = FakeChatModel(text)
+
+    response = await promptfoo_judge(chat, FakeWorker(grading)).grade(
+      assertion={'type': 'context-relevance'}, variables={}, prompt='q'
+    )
+
+    self.assertEqual((response.output.passed, response.output.text), (True, text))
+    self.assertEqual(response.output.metadata, {'extractedSentences': ['Dana approved it.', 'It was in May.']})
+    self.assertEqual((len(chat.calls), response.usage), (1, USAGE))
+
   async def test_a_check_must_make_exactly_one_judge_call(self) -> None:
     class SilentWorker:
       async def check(self, judge: Any, **check: Any) -> tuple[dict[str, Any], list[Any]]:
@@ -554,6 +572,31 @@ class PromptfooWorkerTest(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(result['metadata']['extractedSentences'], ['Dana approved the budget in May.'])
     # The documents Python sent are not sent back.
     self.assertNotIn('context', result['metadata'])
+
+  async def test_a_quoted_sentence_counts_only_if_the_document_holds_it(self) -> None:
+    assert NODE is not None
+    async with open_promptfoo_worker(NODE) as worker:
+      for text, passed in (
+        ('- "Dana approved the budget."', True),
+        ('"The limit is 10. Ask Dana."', True),
+        ('- "Sam approved the budget."', False),
+        ('"The code is A- B."', False),
+        ('""', False),
+      ):
+        with self.subTest(text=text):
+          grade = promptfoo_judge(FakeChatModel(text), worker).grade(
+            assertion={'type': 'context-relevance'},
+            variables={
+              'query': QUESTION,
+              'context': ['Dana approved the budget. The limit is 10. Ask Dana. The code is AB.'],
+            },
+            prompt=QUESTION,
+          )
+          if passed:
+            self.assertTrue((await grade).output.passed)
+          else:
+            with self.assertRaisesRegex(JudgeOutputError, 'does not quote the provided context'):
+              await grade
 
   async def test_context_recall_inserts_the_claims_as_they_are_and_classifies_each(self) -> None:
     prompts: list[str] = []
