@@ -181,14 +181,22 @@ class LlmJudgeSettings(EnvSettings):
     return value.strip().lower() if isinstance(value, str) else value
 
 
+_ORBITALS_HOSTED_URL = 'https://api.orbitals.principled.app'
+
+
 class OrbitalsSettings(EnvSettings):
   model_config = SettingsConfigDict(env_prefix='ORBITALS_')
 
-  base_url: str = Field(default='https://api.orbitals.principled.app', min_length=1)
+  base_url: str = Field(default=_ORBITALS_HOSTED_URL, min_length=1)
   api_key: str | None = None
   claim_extractor_model: str = Field(default='claim-extractor-pro-2605', min_length=1)
   ai_service_description: str | None = None
   timeout_seconds: float = Field(default=30.0, gt=0)
+
+  @property
+  def enabled(self) -> bool:
+    """The hosted service needs an API key; a self-hosted server, at any other address, does not."""
+    return self.api_key is not None or self.base_url.rstrip('/') != _ORBITALS_HOSTED_URL
 
 
 class EvaluationSettings(EnvSettings):

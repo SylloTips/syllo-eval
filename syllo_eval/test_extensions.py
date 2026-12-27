@@ -304,8 +304,9 @@ def _run(agent_id: Any | None = None, dataset_id: Any | None = None, **kwargs: A
 
 class TestExtensionPoints(unittest.IsolatedAsyncioTestCase):
   def test_default_metrics_leave_out_only_the_opt_in_builtins(self) -> None:
-    # Without an Orbitals key, whatever the environment holds, only the judge variants are available.
-    settings = Settings(llm_judge=LlmJudgeSettings(provider='openai'), orbitals=OrbitalsSettings(api_key=None))
+    # Without a claim extractor, whatever the environment holds, only the judge variants are available.
+    orbitals = OrbitalsSettings(base_url='https://api.orbitals.principled.app', api_key=None)
+    settings = Settings(llm_judge=LlmJudgeSettings(provider='openai'), orbitals=orbitals)
     service = EvaluationService(settings=settings, db_manager=cast(DatabaseManager, object()))
     citation_names = [name for name in service.available_metric_names() if name.startswith('claim_citation_coverage_')]
 
@@ -1105,6 +1106,36 @@ class TestExtensionPoints(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(snapshot['sample_compute_timeout_seconds'], 5)
     self.assertIsNone(snapshot['llm_judge_provider'])
     build_judge.assert_not_called()
+    await execution.close()
+
+  async def test_a_self_hosted_claim_extractor_enables_its_metrics_and_is_recorded_without_a_key(self) -> None:
+    service = EvaluationService(
+      settings=Settings(
+        llm_judge=LlmJudgeSettings(provider='openai'),
+        orbitals=OrbitalsSettings(
+          base_url='http://localhost:8010', api_key=None, claim_extractor_model='claim-extractor-2B-q'
+        ),
+      ),
+      db_manager=cast(DatabaseManager, object()),
+      trace_integration=MagicMock(),
+      judge_client_factory=lambda _: MagicMock(aclose=AsyncMock()),
+    )
+    metric_name = 'groundedness_claim_level_claim_extractor'
+    self.assertIn(metric_name, service.available_metric_names())
+
+    with patch('syllo_eval.service.MetricRegistry.sync_with_persistence', new_callable=AsyncMock):
+      execution = await service._build_execution_from_plan(
+        agent_id=uuid4(),
+        dataset_id=uuid4(),
+        selected_metric_names=[metric_name],
+        planned_sample_ids=[],
+        max_concurrent_samples=None,
+        max_concurrent_tasks=None,
+        sample_trace_timeout=None,
+        sample_compute_timeout=None,
+      )
+    snapshot = cast(dict[str, object], execution.config.config)
+    self.assertEqual(snapshot['orbitals_claim_extractor_model'], 'claim-extractor-2B-q')
     await execution.close()
 
   async def test_latency_sla_enables_its_metric_and_is_recorded_in_the_run_snapshot(self) -> None:

@@ -10,6 +10,7 @@ from syllo_eval.settings import (
   LangfuseSettings,
   LangSmithSettings,
   LlmJudgeSettings,
+  OrbitalsSettings,
   PiiMaskingSettings,
   Settings,
   TraceSourceSettings,
@@ -163,6 +164,17 @@ class SettingsTest(unittest.TestCase):
       with self.subTest(value=value), patch.dict(os.environ, {'EVALUATION_LATENCY_SLA_SECONDS': value}, clear=True):
         with self.assertRaises(ValueError):
           EvaluationSettings()
+
+  def test_only_the_hosted_claim_extractor_needs_a_key(self) -> None:
+    hosted = 'https://api.orbitals.principled.app'
+    for environment, enabled in (
+      ({}, False),
+      ({'ORBITALS_BASE_URL': f'{hosted}/', 'ORBITALS_API_KEY': ' '}, False),
+      ({'ORBITALS_API_KEY': 'key'}, True),
+      ({'ORBITALS_BASE_URL': 'http://localhost:8010'}, True),
+    ):
+      with self.subTest(environment=environment), patch.dict(os.environ, environment, clear=True):
+        self.assertEqual(OrbitalsSettings().enabled, enabled)
 
   def test_explicit_values_take_precedence_over_the_environment(self) -> None:
     with patch.dict(os.environ, {'EVALUATION_MAX_CONCURRENT_SAMPLES': '3'}, clear=True):

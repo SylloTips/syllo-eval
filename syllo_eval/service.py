@@ -121,7 +121,7 @@ def settings_metric_names(settings: Settings) -> list[str]:
   """Built-in inventory enabled by ``settings``; needs no database and no provider client."""
   return available_metric_names(
     llm_judge_enabled=settings.llm_judge.provider is not None,
-    claim_extractor_enabled=settings.orbitals.api_key is not None,
+    claim_extractor_enabled=settings.orbitals.enabled,
     latency_sla_enabled=settings.evaluation.latency_sla_seconds is not None,
   )
 
@@ -1037,10 +1037,10 @@ class EvaluationService:
       'llm_judge_model': models[0] if models else None,
       'llm_judge_models': models or None,
       'orbitals_claim_extractor_model': (
-        self._settings.orbitals.claim_extractor_model if self._settings.orbitals.api_key is not None else None
+        self._settings.orbitals.claim_extractor_model if self._settings.orbitals.enabled else None
       ),
       'orbitals_ai_service_description': (
-        self._settings.orbitals.ai_service_description if self._settings.orbitals.api_key is not None else None
+        self._settings.orbitals.ai_service_description if self._settings.orbitals.enabled else None
       ),
       'max_concurrent_samples': max_concurrent_samples,
       'max_concurrent_tasks': max_concurrent_tasks,
@@ -1069,7 +1069,7 @@ class EvaluationService:
     }
 
   def _build_claim_extractor_client(self) -> ClaimExtractorClient | None:
-    if self._settings.orbitals.api_key is None:
+    if not self._settings.orbitals.enabled:
       return None
     return OrbitalsClaimExtractorClient(self._settings.orbitals)
 
