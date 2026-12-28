@@ -62,7 +62,7 @@ from analysis import (
   significance,
   trace_length,
 )
-from analysis.runs import JUDGE
+from analysis.runs import JUDGE, LONG_RECALL, long_recall_samples
 from benchmarks import orbitals_claims
 from benchmarks import steps as benchmark_steps
 from benchmarks.download import FetchInProgressError, PinnedFileMismatchError
@@ -555,11 +555,18 @@ def build_parser() -> argparse.ArgumentParser:
       command.add_argument(
         '--judge', help='Analyze the runs of a second judge, recorded as <arm>@JUDGE (default: the campaign judge).'
       )
+      command.add_argument(
+        '--skip-long-recall',
+        action='store_true',
+        help="Leave judge.yaml's long_recall_samples out of contextual recall, in every arm and for every judge.",
+      )
     else:
-      command.set_defaults(judge=None)
+      command.set_defaults(judge=None, skip_long_recall=False)
     command.add_argument('--config-dir', type=Path, default=CONFIG_DIR, help='Folder with the YAML configs.')
     command.add_argument(
-      '--output', type=Path, help='JSON file of the rows (default: outputs/analysis/<table>[@JUDGE].json).'
+      '--output',
+      type=Path,
+      help='JSON file of the rows (default: outputs/analysis/<table>[@JUDGE][-short-recall].json).',
     )
   return parser
 
@@ -633,7 +640,8 @@ async def _analyze(args: argparse.Namespace) -> int:
   compute, table, *_ = _ANALYSES[args.analysis]
   config = load_config(args.config_dir)
   JUDGE.set(args.judge)
-  output = args.output or DEFAULT_OUTPUTS / 'analysis' / f'{args.analysis}{f"@{args.judge}" if args.judge else ""}.json'
+  suffix = (f'@{args.judge}' if args.judge else '') + ('-short-recall' if args.skip_long_recall else '')
+  output = args.output or DEFAULT_OUTPUTS / 'analysis' / f'{args.analysis}{suffix}.json'
   try:
     if args.analysis == 'multi-gold':
       rows = compute(prices=config.models.judge.prices)
@@ -642,6 +650,8 @@ async def _analyze(args: argparse.Namespace) -> int:
         compute = partial(compute, prices=config.models.judge.prices)
       load_environment()
       async with open_database(Settings()) as db_manager:
+        if args.skip_long_recall:
+          LONG_RECALL.set(await long_recall_samples(db_manager, config.judge_samples.long_recall_samples))
         rows = await compute(db_manager, config.configurations, args.arms)
   except (ValueError, PersistenceError, psycopg.Error) as error:
     print(f'analyze: failed: {type(error).__name__}: {error}', file=sys.stderr)

@@ -1002,7 +1002,10 @@ write. `--judge NAME` analyzes instead the runs of a second judge, whose arm is 
 counts from the campaign judge's runs (main and WT, single-call), so both judges split the same items. `significance`
 then tests what the second judge scored, without WT, the `multi-gold` lists or the main passes and label tests it did
 not run; with the campaign judge, every arm and test stays required. `costs` has no `--judge`: it prices the campaign
-judge, and `judge-agreement` needs it.
+judge, and `judge-agreement` needs it. `--skip-long-recall` leaves the `long_recall_samples` of `configs/judge.yaml`,
+the recall questions whose evidence does not fit Gemma 4's context window, out of contextual recall in every arm and for
+every judge, and adds `-short-recall` to the file's name. The analysis of `gemma4` needs it, and so does a table that
+compares another judge with it; the published tables keep every question.
 
 - `relevance` (RQ1 Relevance) compares the contextual precision decisions of the selected arms (`--arms`: `main`, `sc`,
   `deepeval`, `openevals`, `promptfoo`; default `main sc`) with the gold documents, as METHODOLOGY's *RQ1 references* define them:

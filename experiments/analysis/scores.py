@@ -174,6 +174,9 @@ async def run_scores(
   db_manager: DatabaseManager, run: JudgeRun, gold: Mapping[UUID, frozenset[str]]
 ) -> dict[str, dict[UUID, float]]:
   computations, sample_ids = await load_attempts(db_manager, run.run_ids, LABELS)
+  computations = [
+    c for c in computations if LABELS[c.metric] != 'CR' or sample_ids[c.evaluation_run_sample_id] not in run.long_recall
+  ]
   judged = set(sample_ids.values())
   source, source_sample_ids = await load_attempts(db_manager, (run.source_run_id,), SOURCE_LABELS)
   source = [c for c in source if source_sample_ids[c.evaluation_run_sample_id] in judged]

@@ -193,10 +193,11 @@ class BenchmarkSource(_ConfigModel):
 
 
 class JudgeSamplesConfig(_ConfigModel):
-  """Sample keys the judge step scores outside a full pass; see ``configs/judge.yaml``."""
+  """Sample keys the judge step scores outside a full pass, or an analysis can leave out; see ``configs/judge.yaml``."""
 
   pilot_samples: dict[Benchmark, tuple[str, ...]] = Field(default_factory=dict)
   annotated_samples: dict[Benchmark, tuple[str, ...]] = Field(default_factory=dict)
+  long_recall_samples: dict[str, tuple[str, ...]] = Field(default_factory=dict)
 
 
 class InputGrowthConfig(_ConfigModel):

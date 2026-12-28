@@ -4,3 +4,41 @@ pilot_samples:
   tau2: ['0', '24', '40']
 # Annotated: the ERB questions drawn for human grading; the ERB whole-trace arm scores only these.
 annotated_samples: {}
+long_recall_samples:
+  erb/deepagents/deepseek:
+    - qst_0118
+    - qst_0135
+    - qst_0190
+    - qst_0203
+    - qst_0204
+    - qst_0212
+    - qst_0215
+    - qst_0217
+    - qst_0242
+    - qst_0269
+    - qst_0271
+    - qst_0299
+  erb/smolagents/deepseek:
+    - qst_0002
+    - qst_0121
+    - qst_0135
+    - qst_0183
+    - qst_0201
+    - qst_0203
+    - qst_0212
+    - qst_0241
+    - qst_0242
+    - qst_0246
+    - qst_0260
+    - qst_0262
+    - qst_0276
+    - qst_0281
+  erb/smolagents/gpt:
+    - qst_0002
+    - qst_0121
+    - qst_0184
+    - qst_0206
+    - qst_0242
+    - qst_0243
+    - qst_0247
+    - qst_0291
