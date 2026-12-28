@@ -46,6 +46,7 @@ class JudgeConfig(_ConfigModel):
   thinking_level: Literal['minimal', 'low', 'medium', 'high'] | None = None
   base_url: str | None = None
   reasoning_effort: str | None = None
+  extra_body: dict[str, JsonValue] | None = None
   timeout_seconds: float = Field(gt=0)
   max_retries: int = Field(ge=1)
   output_attempts: int = Field(ge=1)
@@ -54,6 +55,10 @@ class JudgeConfig(_ConfigModel):
   output_token_limit: int = Field(gt=0)
   # Prices the judge's usage in `syllo-exp analyze costs`.
   prices: JudgePrices | None = None
+
+  def verdict_scope(self) -> str:
+    routing = {'extra_body'} if self.extra_body is not None else set()
+    return self.model_dump_json(include={'model', 'temperature', 'thinking_level', *routing})
 
 
 class EmbeddingConfig(_ConfigModel):
@@ -188,10 +193,11 @@ class BenchmarkSource(_ConfigModel):
 
 
 class JudgeSamplesConfig(_ConfigModel):
-  """Sample keys the judge step scores outside a full pass; see ``configs/judge.yaml``."""
+  """Sample keys the judge step scores outside a full pass, or an analysis can leave out; see ``configs/judge.yaml``."""
 
   pilot_samples: dict[Benchmark, tuple[str, ...]] = Field(default_factory=dict)
   annotated_samples: dict[Benchmark, tuple[str, ...]] = Field(default_factory=dict)
+  long_recall_samples: dict[str, tuple[str, ...]] = Field(default_factory=dict)
 
 
 class InputGrowthConfig(_ConfigModel):

@@ -278,6 +278,13 @@ class JudgeCliTest(unittest.TestCase):
       },
     )
 
+  def test_a_judge_s_provider_routing_is_recorded(self) -> None:
+    status, output = self._judge('--arm', 'main', '--answer-only', '--judge', 'gemma4', unresolved=[])
+
+    self.assertEqual(status, 0, output)
+    judge = self.service.repeat_evaluation.call_args.kwargs['metadata']['judge']
+    self.assertEqual(judge['extra_body'], {'provider': {'only': ['featherless/fp8'], 'allow_fallbacks': False}})
+
   def test_a_precision_only_pass_scores_only_the_arm_s_contextual_precision(self) -> None:
     for arm, metric in (
       ('main', 'contextual_precision_document_judge'),

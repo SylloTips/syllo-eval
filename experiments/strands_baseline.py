@@ -166,6 +166,8 @@ class StrandsJudge:
     if isinstance(chat_model, ChatOpenAI):
       if chat_model.reasoning_effort is not None:
         params['reasoning_effort'] = chat_model.reasoning_effort
+      if chat_model.extra_body is not None:
+        params['extra_body'] = dict(chat_model.extra_body)
       self._model['stream'] = False
     else:
       self._client = chat_model.async_client

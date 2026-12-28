@@ -742,6 +742,7 @@ class StrandsWorkerTest(unittest.IsolatedAsyncioTestCase):
 
     chat = MagicMock(spec=ChatOpenAI)
     chat.model, chat.reasoning_effort, chat.root_async_client = 'judge-1', 'high', MagicMock()
+    chat.extra_body = {'provider': {'only': ['a']}}
     chat.model_copy.return_value = chat
     chat.root_async_client.chat.completions.create = create
 
@@ -753,6 +754,7 @@ class StrandsWorkerTest(unittest.IsolatedAsyncioTestCase):
       (request['model'], request['stream'], request['temperature'], request['reasoning_effort']),
       ('judge-1', False, 0.0, 'high'),
     )
+    self.assertEqual(request['extra_body'], {'provider': {'only': ['a']}})
     self.assertEqual([tool['function']['name'] for tool in request['tools']], [CORRECTNESS_TOOL])
     self.assertEqual(request['messages'][0]['role'], 'system')
     assert result.metadata is not None

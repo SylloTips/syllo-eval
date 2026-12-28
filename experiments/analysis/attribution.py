@@ -59,6 +59,7 @@ async def run_decisions(
   db_manager: DatabaseManager, run: JudgeRun, gold: Mapping[UUID, frozenset[str]]
 ) -> list[Decision]:
   computations, sample_ids = await load_attempts(db_manager, run.run_ids, CR_METRICS)
+  computations = [c for c in computations if sample_ids[c.evaluation_run_sample_id] not in run.long_recall]
   evidence, evidence_sample_ids = await load_attempts(
     db_manager, (run.source_run_id,), {RetrievedSetRecall.metric_name}
   )

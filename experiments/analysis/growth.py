@@ -5,9 +5,11 @@ from typing import Any
 
 import numpy as np
 
+from analysis.multi_gold import contextual_precision
 from analysis.power import RESAMPLES, SEED, TOLERANCE
 from analysis.runs import rounded
 from input_growth import FRAMEWORKS, lists, record_key
+from judge import JUDGE_OUTCOMES
 
 COHORTS = ('all', 'absent', 'first', 'middle', 'last')
 PER_DOCUMENT = FRAMEWORKS[0]
@@ -21,26 +23,22 @@ class DocumentList:
   gold_ids: frozenset[str]
 
 
-def contextual_precision(verdicts: Sequence[bool]) -> float:
-  hits, total = 0, 0.0
-  for rank, relevant in enumerate(verdicts, 1):
-    if relevant:
-      hits += 1
-      total += hits / rank
-  return total / hits if hits else 0.0
-
-
 def list_verdicts(
   framework: str, documents: DocumentList, found: Mapping
 ) -> tuple[list[bool] | None, str | None] | None:
   units = documents.doc_ids if framework == PER_DOCUMENT else (documents.doc_ids,)
   keys = [(framework, documents.sample_id, unit) for unit in units]
-  if any(key not in found for key in keys):
+  records = [found[key] for key in keys if key in found]
+  for record in records:
+    if record.get('status') not in (None, 'COMPLETED') and (failure := record.get('failure')) not in JUDGE_OUTCOMES:
+      raise ValueError(
+        f'{framework} unit of {documents.sample_id} failed with {failure!r}; score it again before the analysis'
+      )
+  if len(records) < len(keys):
     return None
-  records = [found[key] for key in keys]
   failed = next((record for record in records if record['status'] != 'COMPLETED'), None)
   if failed is not None:
-    return None, failed['failure'] or failed['status']
+    return None, failed['failure']
   verdicts = [verdict for record in records for verdict in record['verdicts']]
   return (verdicts, None) if len(verdicts) == len(documents.doc_ids) else (None, 'misaligned')
 
@@ -94,26 +92,32 @@ def _rows(
   planned: Sequence[DocumentList], records: Sequence[Mapping[str, Any]], *, pool_sizes: bool = False
 ) -> list[dict[str, Any]]:
   found = {record_key(record): record for record in records}
-  by_size: defaultdict[int | str, list[DocumentList]] = defaultdict(list)
+  by_size: defaultdict[int, list[DocumentList]] = defaultdict(list)
   for documents in planned:
     by_size[len(documents.doc_ids)].append(documents)
-  if pool_sizes and len(by_size) > 1:
-    by_size['all'] = list(planned)
   out = []
   for framework in FRAMEWORKS:
+    groups: list[tuple[int | str, list[Any]]] = []
     for n, requested in by_size.items():
+      judged = [(documents, list_verdicts(framework, documents, found)) for documents in requested]
+      if all(judgment is None for _, judgment in judged):
+        continue
       units = []
-      for documents in requested:
-        judged = list_verdicts(framework, documents, found)
-        if judged is None:
-          continue
+      for documents, judgment in judged:
+        verdicts, failure = judgment or (None, 'missing')
         labels = [document in documents.gold_ids for document in documents.doc_ids]
         reference = list_verdicts(PER_DOCUMENT, documents, found)
-        units.append((documents.cohort, documents.sample_id, labels, *judged, reference and reference[0]))
+        units.append((documents.cohort, documents.sample_id, labels, verdicts, failure, reference and reference[0]))
+      groups.append((n, units))
+    if pool_sizes and len(groups) > 1:
+      groups.append(('all', [unit for _, units in groups for unit in units]))
+    for size, units in groups:
       for cohort in COHORTS:
         chosen = [unit[1:] for unit in units if cohort in ('all', unit[0])]
         if chosen:
-          out.append({'framework': framework, 'n': n, 'cohort': cohort, **summary(chosen, framework != PER_DOCUMENT)})
+          out.append(
+            {'framework': framework, 'n': size, 'cohort': cohort, **summary(chosen, framework != PER_DOCUMENT)}
+          )
   return out
 
 

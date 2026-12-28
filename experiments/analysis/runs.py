@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
@@ -17,11 +17,13 @@ from syllo_eval.model import (
   MetricComputation,
 )
 
+from benchmarks.erb import CLAIMS_KEY
 from config import PILOT_SUFFIX, Configuration
 from judge import JUDGE_OUTCOMES
 
 REPORTED_AGENTS = frozenset({'react', 'smolagents', 'deepagents'})
 JUDGE: ContextVar[str | None] = ContextVar('judge', default=None)
+LONG_RECALL: ContextVar[Mapping[str, Collection[UUID]]] = ContextVar('long_recall', default={})
 _PAGE_SIZE = 500
 
 
@@ -37,9 +39,27 @@ class JudgeRun:
   def reported(self) -> bool:
     return reported(self.configuration)
 
+  @property
+  def long_recall(self) -> Collection[UUID]:
+    return LONG_RECALL.get().get(self.configuration.id, ())
+
 
 def reported(configuration: Configuration) -> bool:
   return configuration.agent in REPORTED_AGENTS and not configuration.degradation
+
+
+async def long_recall_samples(
+  db_manager: DatabaseManager, keys: Mapping[str, Collection[str]]
+) -> dict[str, frozenset[UUID]]:
+  async with UnitOfWork(db_manager) as uow:
+    rows = await uow.ground_truths.list_by_key(CLAIMS_KEY)
+  questions = {row.sample_id: row.ground_truth_value['claims'][0]['id'].rsplit('-f', 1)[0] for row in rows}
+  if unknown := {key for found in keys.values() for key in found} - set(questions.values()):
+    raise ValueError(f'configs/judge.yaml lists long recall questions without gold claims: {sorted(unknown)}')
+  return {
+    configuration: frozenset(sample_id for sample_id, key in questions.items() if key in found)
+    for configuration, found in keys.items()
+  }
 
 
 async def finished_runs(db_manager: DatabaseManager) -> list[EvaluationRun]:

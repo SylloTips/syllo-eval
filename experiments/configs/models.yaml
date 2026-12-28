@@ -55,6 +55,22 @@ judges:
     output_attempts: 3
     max_concurrent_requests: 1
     output_token_limit: 65536
+  gemma4:
+    provider: openai
+    model: google/gemma-4-31b-it
+    label: Gemma 4 31B
+    base_url: https://openrouter.ai/api/v1
+    temperature: 1.0
+    reasoning_effort: high
+    extra_body:
+      provider:
+        only: [featherless/fp8]
+        allow_fallbacks: false
+    timeout_seconds: 900
+    max_retries: 30
+    output_attempts: 3
+    max_concurrent_requests: 10
+    output_token_limit: 32768
 
 # Embedding options for ERB and WixQA datasets. We rely on Cohere Embed 5 Fast in an Azure AI Foundry deployment.
 # In indexing, we embed each document with one vector. In search, also embed in the agents' search queries.

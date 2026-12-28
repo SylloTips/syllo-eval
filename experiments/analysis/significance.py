@@ -17,7 +17,7 @@ from analysis.runs import JUDGE, finished_runs, gold_documents, judge_runs, roun
 from config import Configuration
 
 ARMS = ('main', 'sc', 'wt', 'deepeval', 'agentevals', 'openevals', 'promptfoo', 'strands')
-NEW_ARMS = frozenset({'promptfoo', 'strands'})
+NEW_ARMS = ('promptfoo', 'strands')
 SYLLO_EVAL = frozenset({'main', 'main1', 'main2', 'main3', 'sc', 'wt'})
 RQ1_ARMS = ('main1', 'main2', 'main3', 'sc', 'deepeval', 'openevals')
 RQ1_STATISTICS = (('κ', ('kappa',)), ('acceptance', ('gold_accepted', 'other_accepted')))
@@ -111,6 +111,10 @@ def _ran(arms: Iterable[str], found: Collection[str]) -> list[str]:
   return [arm for arm in arms if JUDGE.get() is None or arm in found]
 
 
+def _selected(candidates: Iterable[str], arms: Collection[str]) -> tuple[str, ...]:
+  return tuple(arm for arm in candidates if arm in arms or arm not in NEW_ARMS)
+
+
 def _covering(found: Mapping[str, Collection[Any]], published: Sequence[str], what: str) -> list[Any]:
   keys = sorted(set.intersection(*(set(found[arm]) for arm in published)))
   for arm in found.keys() - set(published):
@@ -120,11 +124,10 @@ def _covering(found: Mapping[str, Collection[Any]], published: Sequence[str], wh
 
 
 async def _decisions(
-  db_manager: DatabaseManager, configurations: Sequence[Configuration]
+  db_manager: DatabaseManager, configurations: Sequence[Configuration], arms: Collection[str]
 ) -> dict[str, dict[str, dict[Key, relevance.Decision]]]:
   gold = await gold_documents(db_manager)
   cells: defaultdict[str, dict[str, dict[Key, relevance.Decision]]] = defaultdict(dict)
-  arms = ('main', 'sc', 'deepeval', 'openevals', 'promptfoo')
   for run in judge_runs(await finished_runs(db_manager), configurations, arms):
     benchmark = run.configuration.benchmark
     if not run.reported or benchmark == 'tau2':
@@ -301,11 +304,11 @@ def _clustered(
 
 
 async def _answer_data(
-  db_manager: DatabaseManager, configurations: Sequence[Configuration], annotations_dir: Path
+  db_manager: DatabaseManager, configurations: Sequence[Configuration], annotations_dir: Path, new: Sequence[str]
 ) -> tuple[dict[str, int], dict[str, str], dict[str, dict[str, float]], dict[str, int | None]]:
   humans, flagged, ties, key = answers.read_annotations(annotations_dir)
   finals = answers.final_grades(humans, flagged, ties)
-  arms = (*ANSWER_ARMS, 'wt', 'promptfoo', 'strands')
+  arms = (*ANSWER_ARMS, 'wt', *new)
   scored = await answers.item_scores(db_manager, configurations, arms, key)
   scores = {arm: found for (arm, repetition), found in scored.items() if arm != 'main' or repetition == 1}
   wt = judge_runs(await finished_runs(db_manager), configurations, ('wt',), campaign=True)
@@ -318,9 +321,9 @@ async def _answer_data(
 
 
 async def _plan_data(
-  db_manager: DatabaseManager, configurations: Sequence[Configuration], rewards_dir: Path
+  db_manager: DatabaseManager, configurations: Sequence[Configuration], rewards_dir: Path, new: Sequence[str]
 ) -> tuple[list[str], dict[str, str], dict[str, bool], dict[str, dict[str, float]], dict[str, int | None]]:
-  arms = (*PLAN_ARMS, 'strands')
+  arms = (*PLAN_ARMS, *new)
   found, eligible = await plans.trajectories(db_manager, configurations, arms, rewards_dir, ('main', 'wt'))
   tasks: dict[str, str] = {}
   rewarded: dict[str, bool] = {}
@@ -440,19 +443,21 @@ async def significance(
   rewards_dir: Path,
   lists_dir: Path,
 ) -> list[dict[str, Any]]:
-  cells = await _decisions(db_manager, configurations)
-  pairs = await labels.label_pairs(db_manager, configurations, labels.ARMS)
-  finals, questions, scores, item_lengths = await _answer_data(db_manager, configurations, annotations_dir)
-  traces, tasks, rewarded, pc, trace_lengths = await _plan_data(db_manager, configurations, rewards_dir)
-  claim_data = await context_length.claim_verdicts(db_manager, configurations, labels.ARMS)
+  judges = _selected(labels.ARMS, arms)
+  answer_new, plan_new = _selected(NEW_ARMS, arms), _selected(('strands',), arms)
+  cells = await _decisions(db_manager, configurations, judges)
+  pairs = await labels.label_pairs(db_manager, configurations, judges)
+  finals, questions, scores, item_lengths = await _answer_data(db_manager, configurations, annotations_dir, answer_new)
+  traces, tasks, rewarded, pc, trace_lengths = await _plan_data(db_manager, configurations, rewards_dir, plan_new)
+  claim_data = await context_length.claim_verdicts(db_manager, configurations, judges)
 
   rows = rq1_rows(cells, judged_only=False) + rq1_rows(cells, judged_only=True)
   rows += _label_rows(pairs)
   items = set(finals).intersection(*(scores[arm] for arm in ANSWER_ARMS))
-  for arm in ('promptfoo', 'strands'):
-    if missing := items - scores[arm].keys():
+  for arm in answer_new:
+    if missing := items - scores.get(arm, {}).keys():
       raise ValueError(f'{arm} did not score {len(missing)} graded answers, such as {min(missing)}')
-  answer_pairs = _pairs(ANSWER_ARMS, ('promptfoo', 'strands'))
+  answer_pairs = _pairs(ANSWER_ARMS, answer_new)
   rows += _clustered(
     'Answer ρ', f'Answer rho ({len(items)})', items, questions, finals, scores, answer_pairs, spearman, 'answer/full'
   )
@@ -483,7 +488,7 @@ async def significance(
     tasks,
     rewarded,
     pc,
-    _pairs(plan_arms, ('strands',)),
+    _pairs(plan_arms, plan_new),
     auroc,
     'plan/full',
   )
@@ -496,7 +501,7 @@ async def significance(
       'Answer ρ by trace length', test, scored, questions, finals, scores, answer_pairs, spearman, cohort
     )
   parts = trace_length.terciles(trace_lengths)
-  plan_pairs = _pairs(('main', 'agentevals', 'openevals'), ('strands',))
+  plan_pairs = _pairs(('main', 'agentevals', 'openevals'), plan_new)
   for part in trace_length.PARTS:
     scored = {trace for trace in traces if parts[trace] == part}
     test = f'Plan AUROC, {part} tercile'

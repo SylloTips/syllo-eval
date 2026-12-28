@@ -240,6 +240,11 @@ class ExperimentConfigTest(unittest.TestCase):
     self.assertEqual((qwen.provider, qwen.reasoning_effort, qwen.temperature), ('openai', 'high', 1.0))
     judge = config.models.judge
     self.assertEqual((qwen.output_token_limit, qwen.output_attempts), (judge.output_token_limit, judge.output_attempts))
+    gemma = config.models.judges['gemma4']
+    self.assertEqual(gemma.extra_body, {'provider': {'only': ['featherless/fp8'], 'allow_fallbacks': False}})
+    other = gemma.model_copy(update={'extra_body': {'provider': {'only': ['other']}}})
+    self.assertNotEqual(gemma.verdict_scope(), other.verdict_scope())
+    self.assertEqual(qwen.verdict_scope(), '{"model":"qwen4-35b-a3b","temperature":1.0,"thinking_level":null}')
     with self.assertRaises(KeyError):
       config.configuration('missing')
 

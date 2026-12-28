@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 from langchain_core.exceptions import ContextOverflowError
+from openai import APITimeoutError, LengthFinishReasonError
 
 from syllo_eval.evaluation.judge.base import LlmJudgeResponse, aggregate_usage, judge_metadata
 from syllo_eval.evaluation.metrics.contracts import MetricComputationResult
@@ -54,9 +55,12 @@ def classify_judge_error(error: BaseException, max_output_tokens: int | None = N
   causes = list(_causes(error))
   if any(isinstance(cause, ContextOverflowError) for cause in causes):
     return JudgeFailureKind.CONTEXT_OVERFLOW
+  if any(isinstance(cause, LengthFinishReasonError) for cause in causes):
+    return JudgeFailureKind.TRUNCATED
   # A deadline the provider enforces surfaces as a 504.
   if any(
-    isinstance(cause, TimeoutError | httpx.TimeoutException) or getattr(cause, 'code', None) == 504 for cause in causes
+    isinstance(cause, TimeoutError | httpx.TimeoutException | APITimeoutError) or getattr(cause, 'code', None) == 504
+    for cause in causes
   ):
     return JudgeFailureKind.TIMEOUT
   return JudgeFailureKind.PROVIDER

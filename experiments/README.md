@@ -615,23 +615,27 @@ poetry run syllo-exp strands --source-run <collection run id> --judge qwen4 --re
 - **What it does:** `--judge <name>`, on `judge` and on every baseline command, scores with a judge of
   `judges` in `configs/models.yaml` instead of the shared judge. `qwen4` is Qwen4-35B-A3B behind the
   OpenAI-compatible API of a local llama.cpp server ([`METHODOLOGY.md`](METHODOLOGY.md), Judge-model ablation).
+  `gemma4` is Gemma 4 31B on OpenRouter, a paid API. Its `extra_body`, which every request carries, pins one
+  provider, so one precision of the model scores everything, and its `output_token_limit` must fit that provider's: check
+  both together.
 - **Same requests:** each framework sends the prompts, schemas, output budgets and attempts it sends the shared judge,
   which differ by framework and metric. Syllo-eval's metrics ask for their schema as structured output (`json_schema`), as with Gemini;
   OpenEvals and AgentEvals send theirs as a forced tool call, since llama.cpp does not show a `json_schema` to the model;
   Strands formats its calls with its OpenAI model, without streaming, instead of its Gemini model. Gemini's explicit
   prompt cache is not used.
 - **Arm and step:** the runs record the arm as `<arm>@<name>`, such as `main@qwen4`, and the judge settings with the
-  reasoning effort; the step ends with `@<name>`, before `:pilot` or `:retry-<n>`. The analyses read only the arms
-  they list, so these runs never join the shared judge's.
+  reasoning effort and any `extra_body`; the step ends with `@<name>`, before `:pilot` or `:retry-<n>`. The analyses
+  read only the arms they list, so these runs never join the shared judge's.
 - **Samples:** `--samples-file` scores only the sample ids it lists, one per line, each with a trace in the source
   run; its file name without the extension joins the step, before `@<name>`. A retry takes the same `--judge` and
   `--samples-file` to find its step. `judge --answer-only` scores only Answer Correctness, as its own step (`:answer`), and
   `judge --precision-only` only the arm's contextual precision (`:precision`).
 - **Long inputs:** llama.cpp refuses a prompt longer than its context with an error that the judge counts as a
   provider failure, so the sample stays unresolved and `--retry` can score it on a server with a longer context.
-- **Verdict store:** the CP verdict store keys verdicts by model, temperature and thinking level, not by reasoning
-  effort: score CP with one effort per model, or give the other effort its own store.
-- **Requirements:** the database and `OPENAI_API_KEY`, which holds the server's key. No agent is called.
+- **Verdict store:** the CP verdict store keys verdicts by model, temperature, thinking level and `extra_body`, not by
+  reasoning effort: score CP with one effort per model, or give the other effort its own store.
+- **Requirements:** the database and `OPENAI_API_KEY`, which holds the server's key (for `gemma4`, the OpenRouter
+  key). No agent is called.
 
 ## Baselines at a glance
 
@@ -761,6 +765,13 @@ poetry run syllo-exp promptfoo --source-run <collection run id> --retry <run id>
   Setup) and stops it at the end. The worker runs promptfoo's checks and sends each of their judge calls back to
   Python, which calls the shared judge and records the call. A Node.js older than 22.22, or an installed promptfoo
   other than the pinned one, fails the step before any scoring.
+- **Quoted sentences:** context relevance takes only sentences copied exactly from the document, and rejects a reply
+  whose sentences are wrapped in quotation marks, as some judges write them. A reply rejected for this is graded once
+  more by promptfoo, without a new judge call, after removing the list marker, quotation marks and emphasis around each
+  line. This is our adaptation: the prompt is promptfoo's own, and replies it accepts are never changed.
+- **Repeated classifications:** some judges classify every claim while reasoning and again in a final list. Context
+  recall reads such a reply once, from the final list, only if that list is numbered in the claims' order and both give
+  the same verdicts; any other wrong count still fails as `misaligned`. This too is our adaptation.
 - **Run metadata, manifest, completion and retries:** as for the OpenEvals baseline, with the arm `promptfoo`, the step
   `promptfoo:<source run>`, followed by `:<metrics>` when `--metrics` selects them, and the promptfoo version.
 - **Requirements and cost:** as for the DeepEval baseline, plus the worker's Node.js and packages.
@@ -963,7 +974,9 @@ poetry run syllo-exp input-growth analyze --benchmark wixqa
   - the share of lists whose CP equals the label CP, and the mean absolute error;
   - for SC and DeepEval, the share of decisions that agree with the per-document verdicts.
 
-  A failed list counts every decision as wrong and has no CP. The rows go to
+  A failed list counts every decision as wrong and has no CP, as does a list without a record from a framework that
+  judged other lists of its size. A unit's last record counts, so a unit judged again replaces its failure; a unit that
+  failed outside the judge, such as `provider`, stops the analysis. The rows go to
   `outputs/analysis/input-growth-<benchmark>.json`.
 
 Pass the original judge outputs to `input-growth analyze --archive FILE [FILE ...]` to reproduce a historical run.
@@ -992,7 +1005,10 @@ write. `--judge NAME` analyzes instead the runs of a second judge, whose arm is 
 counts from the campaign judge's runs (main and WT, single-call), so both judges split the same items. `significance`
 then tests what the second judge scored, without WT, the `multi-gold` lists or the main passes and label tests it did
 not run; with the campaign judge, every arm and test stays required. `costs` has no `--judge`: it prices the campaign
-judge, and `judge-agreement` needs it.
+judge, and `judge-agreement` needs it. `--skip-long-recall` leaves the `long_recall_samples` of `configs/judge.yaml`,
+the recall questions whose evidence does not fit Gemma 4's context window, out of contextual recall in every arm and for
+every judge, and adds `-short-recall` to the file's name. The analysis of `gemma4` needs it, and so does a table that
+compares another judge with it; the published tables keep every question.
 
 - `relevance` (RQ1 Relevance) compares the contextual precision decisions of the selected arms (`--arms`: `main`, `sc`,
   `deepeval`, `openevals`, `promptfoo`; default `main sc`) with the gold documents, as METHODOLOGY's *RQ1 references* define them:
@@ -1089,15 +1105,18 @@ judge, and `judge-agreement` needs it.
   recall unit): below 40k, 40k–160k and above 160k. On the facts of those traces, it gives each arm's `attribution`
   decisions against the retrieval of the fact's gold document: Cohen's κ, the false-positive rate (unsupported facts
   accepted) and the false-negative rate (supported facts rejected), with the share of unsupported facts. Every arm must
-  decide every fact the single-call judge decided.
+  decide every fact the single-call judge decided, and a failed single-call unit stops the analysis until it is scored
+  again.
 - `costs` (RQ3 Cost; `--arms`: any) prices the judge usage of each reported run's latest attempts at
   `judge.prices` in `configs/models.yaml`. Designed cost prices every unit's `judge_usage` as if no verdict were
-  reused. Paid cost subtracts the verdicts a configuration reused from an earlier one, read from
-  `outputs/judge_verdicts.sqlite`, `outputs/openevals_verdicts.sqlite` and `outputs/promptfoo_verdicts.sqlite`.
+  reused, with the earlier attempts of a unit re-scored in place. Paid cost subtracts the verdicts a configuration
+  reused from an earlier one, read from `outputs/judge_verdicts.sqlite`, `outputs/openevals_verdicts.sqlite` and
+  `outputs/promptfoo_verdicts.sqlite`.
   Rows give calls and tokens per judged question for each metric, per question for all metrics together, and the
   latency of the chain's first run over the most metrics, per configuration and pooled over each benchmark's
   reported configurations. The CP reuse table uses the latest attempts and shows US dollars per judged question.
-  The all-benchmark totals sum full-precision costs before rounding.
+  The all-benchmark totals sum full-precision costs before rounding. Cached is the share of the judge calls' input
+  tokens read from the cache; Input and the costs also include creating it.
 - `significance` (`--arms`: any, default all) runs paired bootstrap tests (10,000 resamples, seed 0, percentile
   intervals, two-sided p) over questions or τ²-bench tasks: RQ1 κ and acceptance differences per task (relevance
   on ERB and WixQA, fact support on ERB), on all facts and on judged facts only, with Syllo-eval runs 2 and 3 at raw p;
@@ -1107,9 +1126,10 @@ judge, and `judge-agreement` needs it.
   the seed, and every other group of comparisons (a label test, the answer and plan cohorts, a trace-length tercile, a
   context bin, a list size) from its own stream, seeded by the seed and the group's name, so changing one group leaves
   the others' resamples as they were. The resamples depend only
-  on the items the published arms share, which promptfoo and Strands must cover, so adding an arm never moves a
-  published estimate or raw p. Under a second judge, in a label test only, a promptfoo without some of those pairs
-  (its unscored CR questions) is compared with each published arm on the questions it scored, from its own stream.
+  on the items the published arms share, which promptfoo and Strands must cover when `--arms` selects them (they are
+  not read otherwise), so adding an arm never moves a published estimate or raw p. Under a second judge, in a label
+  test only, a promptfoo without some of those pairs (its unscored CR questions) is compared with each published arm on
+  the questions it scored, from its own stream.
   A configuration whose ρ is undefined (fewer than two questions, or constant scores) is left out of that arm's mean,
   in the estimate as in each resample. WT must score every graded answer that fits its context window. Each block's
   comparisons between the selected

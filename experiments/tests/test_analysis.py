@@ -32,6 +32,8 @@ from analysis import (
   multi_gold,
   plans,
   relevance,
+  runs,
+  scores,
   significance,
   trace_length,
 )
@@ -43,8 +45,16 @@ from analysis.power import RESAMPLES, SEED, bootstrap_p_value, holm, power_rows
 from analysis.rankings import ranking_rows
 from analysis.relevance import Decision, decisions, summary
 from analysis.retest import retest_rows
-from analysis.runs import JUDGE, judge_runs, latest_attempts, reportable_runs, rounded
-from analysis.scores import LABELS, question_scores
+from analysis.runs import (
+  JUDGE,
+  LONG_RECALL,
+  judge_runs,
+  latest_attempts,
+  long_recall_samples,
+  reportable_runs,
+  rounded,
+)
+from analysis.scores import LABELS, question_scores, run_scores
 from analysis.scores import summary as score_summary
 from config import Configuration, JudgePrices
 from openevals_baseline import (
@@ -205,6 +215,46 @@ class LatestAttemptsTest(unittest.TestCase):
       sorted((sample_ids[c.evaluation_run_sample_id], c.metric[0], c.span_ids[0]) for c in found),
       sorted([(kept, 'c', 'a'), (retried, 'c', 'b'), (kept, 'a', 'c')]),
     )
+
+
+class LongRecallTest(unittest.IsolatedAsyncioTestCase):
+  async def test_long_questions_leave_contextual_recall_and_no_other_metric(self) -> None:
+    long, short = uuid4(), uuid4()
+    uow = mock.MagicMock()
+    uow.__aenter__.return_value = uow
+    uow.ground_truths.list_by_key = mock.AsyncMock(
+      return_value=[
+        SimpleNamespace(sample_id=sample, ground_truth_value={'claims': [{'id': f'{key}-f01'}]})
+        for sample, key in ((long, 'qst_1'), (short, 'qst_2'))
+      ]
+    )
+    with mock.patch.object(runs, 'UnitOfWork', return_value=uow):
+      skipped = await long_recall_samples(mock.Mock(), {'erb/react/gpt': ['qst_1']})
+      with self.assertRaisesRegex(ValueError, 'qst_9'):
+        await long_recall_samples(mock.Mock(), {'erb/react/gpt': ['qst_9']})
+    self.assertEqual(skipped, {'erb/react/gpt': frozenset({long})})
+
+    recall, answer = 'contextual_recall_gold_claims_siblings_question', 'answer_correctness_judge'
+    units = [_unit(sample, metric, score=1.0) for sample in (long, short) for metric in (recall, answer)]
+    ids = {long: long, short: short}
+    (run,) = judge_runs(
+      [_run({'arm': 'main', 'configuration': 'erb/react/gpt', 'repetition': 1})], CONFIGURATIONS, {'main'}
+    )
+    token = LONG_RECALL.set(skipped)
+    try:
+      with mock.patch.object(scores, 'load_attempts', mock.AsyncMock(side_effect=[(units, ids), ([], ids)])):
+        found = await run_scores(mock.Mock(), run, {})
+      with (
+        mock.patch.object(attribution, 'load_attempts', mock.AsyncMock(side_effect=[(units[::2], ids), ([], ids)])),
+        mock.patch.object(attribution, 'UnitOfWork', return_value=uow),
+        mock.patch.object(attribution, 'decisions', side_effect=lambda computations, *_: computations),
+      ):
+        decided = await attribution.run_decisions(mock.Mock(), run, {})
+    finally:
+      LONG_RECALL.reset(token)
+
+    self.assertEqual((set(found['CR']), set(found['AC'])), ({short}, {long, short}))
+    self.assertEqual(decided, [units[2]])
 
 
 class RelevanceDecisionsTest(unittest.TestCase):
