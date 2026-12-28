@@ -424,6 +424,27 @@ class PromptfooContextRecallTest(unittest.IsolatedAsyncioTestCase):
     )
     self.assertEqual((unnumbered.status, unnumbered.score), (MetricComputationStatus.COMPLETED, 0.5))
 
+  async def test_a_list_written_twice_counts_once_only_if_its_numbers_and_verdicts_repeat(self) -> None:
+    target, truths = search_span('s1', ['d1'], stage='retrieved'), ground_truths(claims_truth(*CLAIMS))
+    reasoning = ('So **[Attributed]**', 'So **[Not Attributed]**')
+
+    for lines, completed in (
+      ((*reasoning, *RECALL_LINES), True),
+      ((*RECALL_LINES, *RECALL_LINES), True),
+      ((*reversed(reasoning), *RECALL_LINES), False),
+      ((*RECALL_LINES, *reasoning), False),
+      ((RECALL_LINES[0], RECALL_LINES[0], RECALL_LINES[1], RECALL_LINES[1]), False),
+      ((*reasoning, *reversed(RECALL_LINES)), False),
+    ):
+      with self.subTest(lines=lines):
+        result = await self.metric(FakeChatModel('\n'.join(lines)), FakeWorker(recall_grading)).compute(target, truths)
+        assert result.metadata is not None
+        if completed:
+          self.assertEqual((result.status, result.score), (MetricComputationStatus.COMPLETED, 0.5))
+          self.assertEqual([r['reasoning'] for r in result.metadata['statement_results']], list(RECALL_LINES))
+        else:
+          self.assertEqual(result.metadata['failure'], 'misaligned')
+
   async def test_a_claim_on_several_lines_is_refused_rather_than_split(self) -> None:
     claims = (Claim('c1', 'Dana approved the budget.\nIn May.'),)
 

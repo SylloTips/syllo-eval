@@ -769,6 +769,9 @@ poetry run syllo-exp promptfoo --source-run <collection run id> --retry <run id>
   whose sentences are wrapped in quotation marks, as some judges write them. A reply rejected for this is graded once
   more by promptfoo, without a new judge call, after removing the list marker, quotation marks and emphasis around each
   line. This is our adaptation: the prompt is promptfoo's own, and replies it accepts are never changed.
+- **Repeated classifications:** some judges classify every claim while reasoning and again in a final list. Context
+  recall reads such a reply once, from the final list, only if that list is numbered in the claims' order and both give
+  the same verdicts; any other wrong count still fails as `misaligned`. This too is our adaptation.
 - **Run metadata, manifest, completion and retries:** as for the OpenEvals baseline, with the arm `promptfoo`, the step
   `promptfoo:<source run>`, followed by `:<metrics>` when `--metrics` selects them, and the promptfoo version.
 - **Requirements and cost:** as for the DeepEval baseline, plus the worker's Node.js and packages.

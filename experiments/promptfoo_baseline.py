@@ -371,6 +371,9 @@ class PromptfooGoldClaimsContextRecall(GoldClaimsContextualRecall):
       if '[attributed]' in line.lower() or '[not attributed]' in line.lower()
     ]
     numbers = [int(match[1]) if (match := _NUMBERED.match(line)) else rank for rank, line in enumerate(lines, 1)]
+    verdicts, count = [attribution['attributed'] for attribution in attributions], len(claims)
+    if numbers == [*range(1, count + 1)] * 2 and verdicts[:count] == verdicts[count:]:
+      attributions, lines, numbers = attributions[count:], lines[count:], numbers[count:]
     if len(attributions) != len(claims) or numbers != list(range(1, len(claims) + 1)):
       message = f'promptfoo returned {len(attributions)} context recall classifications for {len(claims)} statements.'
       if len(attributions) == len(numbers) == len(claims):
