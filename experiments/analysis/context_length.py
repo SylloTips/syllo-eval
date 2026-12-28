@@ -41,6 +41,10 @@ async def claim_verdicts(
     computations, sample_ids = await load_attempts(db_manager, run.run_ids, {GoldClaimsContextualRecallSC.metric_name})
     for computation in computations:
       metadata = computation.metadata or {}
+      if computation.status is MetricComputationStatus.FAILED:
+        raise ValueError(
+          f'unit {computation.id} failed with {metadata.get("failure")!r}; score it again before the analysis'
+        )
       if computation.status is MetricComputationStatus.COMPLETED and metadata.get('statement_results'):
         question = sample_ids[computation.evaluation_run_sample_id]
         trace = traces[question]

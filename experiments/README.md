@@ -971,7 +971,9 @@ poetry run syllo-exp input-growth analyze --benchmark wixqa
   - the share of lists whose CP equals the label CP, and the mean absolute error;
   - for SC and DeepEval, the share of decisions that agree with the per-document verdicts.
 
-  A failed list counts every decision as wrong and has no CP. The rows go to
+  A failed list counts every decision as wrong and has no CP, as does a list without a record from a framework that
+  judged other lists of its size. A unit's last record counts, so a unit judged again replaces its failure; a unit that
+  failed outside the judge, such as `provider`, stops the analysis. The rows go to
   `outputs/analysis/input-growth-<benchmark>.json`.
 
 Pass the original judge outputs to `input-growth analyze --archive FILE [FILE ...]` to reproduce a historical run.
@@ -1097,15 +1099,18 @@ judge, and `judge-agreement` needs it.
   recall unit): below 40k, 40k–160k and above 160k. On the facts of those traces, it gives each arm's `attribution`
   decisions against the retrieval of the fact's gold document: Cohen's κ, the false-positive rate (unsupported facts
   accepted) and the false-negative rate (supported facts rejected), with the share of unsupported facts. Every arm must
-  decide every fact the single-call judge decided.
+  decide every fact the single-call judge decided, and a failed single-call unit stops the analysis until it is scored
+  again.
 - `costs` (RQ3 Cost; `--arms`: any) prices the judge usage of each reported run's latest attempts at
   `judge.prices` in `configs/models.yaml`. Designed cost prices every unit's `judge_usage` as if no verdict were
-  reused. Paid cost subtracts the verdicts a configuration reused from an earlier one, read from
-  `outputs/judge_verdicts.sqlite`, `outputs/openevals_verdicts.sqlite` and `outputs/promptfoo_verdicts.sqlite`.
+  reused, with the earlier attempts of a unit re-scored in place. Paid cost subtracts the verdicts a configuration
+  reused from an earlier one, read from `outputs/judge_verdicts.sqlite`, `outputs/openevals_verdicts.sqlite` and
+  `outputs/promptfoo_verdicts.sqlite`.
   Rows give calls and tokens per judged question for each metric, per question for all metrics together, and the
   latency of the chain's first run over the most metrics, per configuration and pooled over each benchmark's
   reported configurations. The CP reuse table uses the latest attempts and shows US dollars per judged question.
-  The all-benchmark totals sum full-precision costs before rounding.
+  The all-benchmark totals sum full-precision costs before rounding. Cached is the share of the judge calls' input
+  tokens read from the cache; Input and the costs also include creating it.
 - `significance` (`--arms`: any, default all) runs paired bootstrap tests (10,000 resamples, seed 0, percentile
   intervals, two-sided p) over questions or τ²-bench tasks: RQ1 κ and acceptance differences per task (relevance
   on ERB and WixQA, fact support on ERB), on all facts and on judged facts only, with Syllo-eval runs 2 and 3 at raw p;
@@ -1115,9 +1120,10 @@ judge, and `judge-agreement` needs it.
   the seed, and every other group of comparisons (a label test, the answer and plan cohorts, a trace-length tercile, a
   context bin, a list size) from its own stream, seeded by the seed and the group's name, so changing one group leaves
   the others' resamples as they were. The resamples depend only
-  on the items the published arms share, which promptfoo and Strands must cover, so adding an arm never moves a
-  published estimate or raw p. Under a second judge, in a label test only, a promptfoo without some of those pairs
-  (its unscored CR questions) is compared with each published arm on the questions it scored, from its own stream.
+  on the items the published arms share, which promptfoo and Strands must cover when `--arms` selects them (they are
+  not read otherwise), so adding an arm never moves a published estimate or raw p. Under a second judge, in a label
+  test only, a promptfoo without some of those pairs (its unscored CR questions) is compared with each published arm on
+  the questions it scored, from its own stream.
   A configuration whose ρ is undefined (fewer than two questions, or constant scores) is left out of that arm's mean,
   in the estimate as in each resample. WT must score every graded answer that fits its context window. Each block's
   comparisons between the selected

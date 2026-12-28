@@ -97,7 +97,7 @@ async def costs(
     questions[key] = len(set(sample_ids.values()))
     # Latency comes from the first run over the most metrics: a superseded partial pass can precede it, and later runs
     # re-score some samples or metrics.
-    widths = [len({c.metric for c in run_computations if c.metric in LABELS}) for _, run_computations in attempts]
+    widths = [len({c.metric for c in run_computations}) for _, run_computations in attempts]
     latencies[key] = [
       (run_sample.ended_at - run_sample.started_at).total_seconds()
       for run_sample in attempts[widths.index(max(widths))][0]
